@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "2";
+const VERSAO_COMANDOS = "3";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -39,6 +39,7 @@ const COMANDOS = [
   },
   { name: "parar", description: "Para de postar as notas de alguém", options: [OPT_MEMBRO, OPT_USUARIO] },
   { name: "lista", description: "Mostra quem o bot está seguindo" },
+  { name: "ajuda", description: "Explica o que o bot faz e como usar cada comando" },
   { name: "ultima", description: "Mostra a nota/review mais recente de alguém", options: [OPT_MEMBRO, OPT_USUARIO] },
   {
     name: "musicas",
@@ -50,6 +51,28 @@ const COMANDOS = [
     ],
   },
 ];
+
+const AJUDA = {
+  color: COR,
+  title: "🎵 Como usar o bot do Musicboard",
+  description:
+    "Eu acompanho os perfis do **Musicboard** da galera e posto aqui no canal toda nota ou review nova que alguém dá, " +
+    "com capa, estrelas e o texto da review. Confiro a cada ~5 minutos.\n\n" +
+    "Nos comandos, `membro` é um **@ do Discord** e `usuario` é o **nome no Musicboard** " +
+    "(o que aparece em musicboard.app/**NOME**). Se não informar nenhum dos dois, o comando usa **você**.",
+  fields: [
+    {
+      name: "🚀 Primeiro passo",
+      value: "`/seguir usuario:SEU_NOME`\nLiga sua conta do Discord ao seu perfil do Musicboard e começa a postar suas notas novas.\n" +
+        "Pra ligar outra pessoa: `/seguir usuario:NOME membro:@pessoa`\nSó quer reviews com texto? Use `so_reviews:True`.",
+    },
+    { name: "🎧 /musicas", value: "Mostra as últimas notas de alguém.\nEx: `/musicas membro:@pessoa quantidade:5`" },
+    { name: "⭐ /ultima", value: "Mostra a nota ou review mais recente, com capa.\nEx: `/ultima membro:@pessoa`" },
+    { name: "📋 /lista", value: "Mostra quem estou seguindo e de quem é cada perfil." },
+    { name: "🛑 /parar", value: "Para de postar as notas de alguém.\nEx: `/parar` (você) ou `/parar membro:@pessoa`" },
+  ],
+  footer: { text: "📝 nas listas = a nota tem review escrita · ★ = 1 estrela, ½ = meia" },
+};
 
 // ------------------------------------------------------------------ Musicboard
 
@@ -427,6 +450,9 @@ export default {
     const inter = JSON.parse(corpo);
     if (inter.type === 1) return json({ type: 1 }); // PING do Discord
     if (inter.type === 2) {
+      if (inter.data.name === "ajuda") {
+        return json({ type: 4, data: { embeds: [AJUDA], flags: 64 } }); // 64 = só quem pediu vê
+      }
       ctx.waitUntil(
         executar(env, inter).catch((e) => responder(env, inter, `Deu erro: ${e.message}`))
       );
