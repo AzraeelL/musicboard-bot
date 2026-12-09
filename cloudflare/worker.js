@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "4";
+const VERSAO_COMANDOS = "5";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -51,7 +51,25 @@ const COMANDOS = [
       { type: 6, name: "outro", description: "Com quem (se não informar, é você)" },
     ],
   },
-  { name: "ranking", description: "Ranking da galera nos últimos 7 dias" },
+  { name: "ranking", description: "Ranking da galera nos últimos 7 dias (músicas e filmes)" },
+  {
+    name: "letterboxd",
+    description: "Liga uma conta do Discord a um perfil do Letterboxd e posta os filmes no canal",
+    options: [
+      { type: 3, name: "usuario", description: "Nome no Letterboxd (letterboxd.com/NOME)" },
+      { type: 6, name: "membro", description: "De quem é esse perfil (se não informar, é você)" },
+      { type: 5, name: "parar", description: "Parar de postar os filmes dessa pessoa" },
+    ],
+  },
+  {
+    name: "filmes",
+    description: "Mostra os últimos filmes que alguém registrou no Letterboxd",
+    options: [
+      { type: 6, name: "membro", description: "Membro do Discord (se não informar, é você)" },
+      { type: 3, name: "usuario", description: "Ou o nome no Letterboxd" },
+      { type: 4, name: "quantidade", description: "Quantos mostrar (1 a 15, padrão 10)", min_value: 1, max_value: 15 },
+    ],
+  },
   { name: "recomenda", description: "Sorteia um álbum que a galera amou e você ainda não avaliou" },
   {
     name: "album",
@@ -74,7 +92,7 @@ const AJUDA = {
   color: COR,
   title: "🎵 Como usar o bot do Musicboard",
   description:
-    "Eu acompanho os perfis do **Musicboard** da galera e posto aqui no canal toda nota ou review nova que alguém dá, " +
+    "Eu acompanho os perfis do **Musicboard** e do **Letterboxd** da galera e posto aqui no canal toda nota, review ou filme novo, " +
     "com capa, estrelas e o texto da review. Confiro a cada ~5 minutos.\n\n" +
     "Nos comandos, `membro` é um **@ do Discord** e `usuario` é o **nome no Musicboard** " +
     "(o que aparece em musicboard.app/**NOME**). Se não informar nenhum dos dois, o comando usa **você**.",
@@ -93,6 +111,7 @@ const AJUDA = {
     { name: "💿 /album", value: "A nota de cada um da galera para um álbum.\nEx: `/album nome:Violeta Terno Rei`" },
     { name: "🎲 /recomenda", value: "Sorteia um álbum que a galera amou e você ainda não ouviu." },
     { name: "🛑 /parar", value: "Para de postar as notas de alguém.\nEx: `/parar` (você) ou `/parar membro:@pessoa`" },
+    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar.\n`/filmes membro:@pessoa` mostra os últimos filmes. Pra parar: `/letterboxd parar:True`." },
     { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana no canal." },
   ],
   footer: { text: "📝 nas listas = a nota tem review escrita · ★ = 1 estrela, ½ = meia" },
@@ -417,9 +436,18 @@ function montarRanking(galera, titulo) {
   };
 }
 
+async function rankingCompleto(env, seguidos, titulo) {
+  const [galera, filmes] = await Promise.all([notasRecentesDaGalera(seguidos), campoFilmesDaSemana(env).catch(() => null)]);
+  let embed = montarRanking(galera, titulo);
+  if (!embed && !filmes) return null;
+  if (!embed) embed = { color: COR, title: titulo, description: "Ninguém deu nota no Musicboard nesses 7 dias.", fields: [], footer: { text: "Musicboard · Letterboxd" } };
+  if (filmes) { embed.fields.push(filmes); embed.footer = { text: "Musicboard · Letterboxd" }; }
+  return embed;
+}
+
 async function cmdRanking(env, inter, seguidos) {
-  const embed = montarRanking(await notasRecentesDaGalera(seguidos), "🏆 Ranking da semana (últimos 7 dias)");
-  return responder(env, inter, embed ? { embeds: [embed] } : "Ninguém deu nota nos últimos 7 dias. 😴");
+  const embed = await rankingCompleto(env, seguidos, "🏆 Ranking da semana (últimos 7 dias)");
+  return responder(env, inter, embed ? { embeds: [embed] } : "Ninguém deu nota nem assistiu filme nos últimos 7 dias. 😴");
 }
 
 async function resumoSemanal(env, seguidos) {
@@ -429,7 +457,7 @@ async function resumoSemanal(env, seguidos) {
   const marca = agora.toISOString().slice(0, 10);
   if ((await env.KV.get("resumo")) === marca) return;
   await env.KV.put("resumo", marca);
-  const embed = montarRanking(await notasRecentesDaGalera(seguidos), "📅 Resumo da semana");
+  const embed = await rankingCompleto(env, seguidos, "📅 Resumo da semana");
   if (embed) await postarWebhook(env, { embeds: [embed], allowed_mentions: { parse: [] } });
 }
 
@@ -618,6 +646,219 @@ async function cmdQueroOuvir(env, inter, u, discord) {
   return responder(env, inter, { embeds: [embed] });
 }
 
+// ------------------------------------------------------------------ Letterboxd (feed RSS público)
+
+const LB = "https://letterboxd.com";
+const COR_LB = 0xff8000;
+
+function tagXml(xml, nome) {
+  const m = xml.match(new RegExp(`<${nome}[^>]*>([\\s\\S]*?)</${nome}>`));
+  if (!m) return "";
+  return m[1].replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, "$1").trim();
+}
+
+function textoHtml(html) {
+  return html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>\s*<p>/gi, "\n\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&quot;/g, '"').replace(/&apos;|&#039;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
+    .trim();
+}
+
+// Lê o feed e devolve as entradas do diário (ignora listas), da mais nova pra mais velha.
+async function feedLetterboxd(usuario) {
+  const r = await fetch(`${LB}/${encodeURIComponent(usuario)}/rss/`, {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; musicboard-discord-bot)", Accept: "application/rss+xml, application/xml" },
+  });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`Letterboxd respondeu ${r.status}`);
+  const xml = await r.text();
+  const nomeCanal = textoHtml(tagXml(xml.split("<item>")[0], "title")).replace(/^Letterboxd - /, "");
+  const itens = xml.split("<item>").slice(1).map((pedaco) => {
+    const it = pedaco.split("</item>")[0];
+    const guid = tagXml(it, "guid");
+    const desc = tagXml(it, "description");
+    const titulo = textoHtml(tagXml(it, "title"));
+    let texto = textoHtml(desc.replace(/<p>\s*<img[^>]*>\s*<\/p>/i, ""));
+    if (/^Watched on /i.test(texto) || /^Rewatched on /i.test(texto)) texto = "";
+    const nota = parseFloat(tagXml(it, "letterboxd:memberRating"));
+    return {
+      guid,
+      tipo: guid.includes("-list-") ? "lista" : guid.includes("-review-") ? "review" : "watch",
+      link: tagXml(it, "link"),
+      publicado: new Date(tagXml(it, "pubDate")).toISOString(),
+      assistido: tagXml(it, "letterboxd:watchedDate"),
+      filme: textoHtml(tagXml(it, "letterboxd:filmTitle")) || titulo,
+      ano: tagXml(it, "letterboxd:filmYear"),
+      nota: Number.isFinite(nota) ? Math.round(nota * 2) : null, // mesma escala do Musicboard (1 a 10)
+      curtiu: tagXml(it, "letterboxd:memberLike") === "Yes",
+      rewatch: tagXml(it, "letterboxd:rewatch") === "Yes",
+      spoiler: /\(contains spoilers\)/i.test(titulo),
+      poster: (desc.match(/<img[^>]+src="([^"]+)"/i) || [])[1] || null,
+      texto,
+    };
+  });
+  return { nome: nomeCanal || usuario, itens: itens.filter((i) => i.tipo !== "lista") };
+}
+
+function embedFilme(e, conta, dono) {
+  const acao = e.tipo === "review" ? "escreveu uma review de" : e.rewatch ? "reassistiu" : "assistiu";
+  let desc = e.nota ? `**${estrelas(e.nota)}**` : "*sem nota*";
+  if (e.curtiu) desc += "  ·  ❤️";
+  if (e.rewatch) desc += "  ·  🔁 rewatch";
+  if (e.texto) {
+    let t = e.texto.length > 3000 ? e.texto.slice(0, 3000).trimEnd() + `… [continuar lendo](${e.link})` : e.texto;
+    if (e.spoiler) t = `⚠️ **Contém spoilers**\n||${t.replace(/\|\|/g, "")}||`;
+    desc += `\n\n${t}`;
+  }
+  const embed = {
+    color: COR_LB,
+    title: `${e.filme}${e.ano ? ` (${e.ano})` : ""}`.slice(0, 256),
+    url: e.link,
+    description: desc,
+    author: { name: `${conta.nome || conta.usuario} ${acao}`, url: `${LB}/${conta.usuario}/` },
+    footer: { text: e.assistido ? `Assistido em ${e.assistido.split("-").reverse().join("/")} · Letterboxd` : "Letterboxd" },
+    timestamp: e.publicado,
+  };
+  if (e.poster) embed.thumbnail = { url: e.poster };
+  return { content: dono ? `<@${dono}>` : undefined, embeds: [embed], allowed_mentions: { parse: [] } };
+}
+
+const lerLetterboxd = async (env) => (await env.KV.get("letterboxd", "json")) || {};
+const salvarLetterboxd = (env, d) => env.KV.put("letterboxd", JSON.stringify(d));
+
+async function checarLetterboxd(env) {
+  const contas = await lerLetterboxd(env);
+  const alterados = {};
+  for (const [usuario, conta] of Object.entries(contas)) {
+    try {
+      const feed = await feedLetterboxd(usuario);
+      if (!feed) continue;
+      const novas = feed.itens.filter((e) => e.publicado > conta.ultimo).reverse();
+      for (const e of novas.slice(0, 5)) {
+        await postarWebhook(env, embedFilme(e, conta, conta.discord));
+        alterados[usuario] = e.publicado;
+      }
+      if (novas.length > 5) alterados[usuario] = novas.at(-1).publicado; // não despeja um monte de uma vez
+    } catch (e) {
+      console.log(`Letterboxd ${usuario}: ${e}`);
+    }
+  }
+  if (Object.keys(alterados).length) {
+    const atual = await lerLetterboxd(env); // relê pra não perder comandos feitos no meio-tempo
+    for (const [u, ult] of Object.entries(alterados)) if (atual[u]) atual[u].ultimo = ult;
+    await salvarLetterboxd(env, atual);
+  }
+}
+
+function resolverLetterboxd(inter, contas) {
+  const nome = String(opcao(inter, "usuario") || "").trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?letterboxd\.com\//, "").replace(/\/.*$/, "").toLowerCase();
+  if (nome) return { usuario: nome, conta: contas[nome] };
+  const membro = opcao(inter, "membro");
+  const id = membro || inter.member?.user?.id || inter.user?.id;
+  const achado = Object.entries(contas).find(([, c]) => c.discord === id);
+  if (achado) return { usuario: achado[0], conta: achado[1] };
+  return {
+    erro: membro
+      ? `<@${id}> ainda não ligou o Letterboxd. Peça pra usar \`/letterboxd usuario:NOME\`.`
+      : "Você ainda não ligou seu Letterboxd. Use `/letterboxd usuario:SEU_NOME` (o nome de letterboxd.com/NOME).",
+  };
+}
+
+async function cmdLetterboxd(env, inter) {
+  const quem = inter.member?.user?.id || inter.user?.id;
+  const contas = await lerLetterboxd(env);
+  const usuario = String(opcao(inter, "usuario") || "").trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?letterboxd\.com\//, "").replace(/\/.*$/, "").toLowerCase();
+
+  if (opcao(inter, "parar") === true) {
+    const alvo = usuario || Object.entries(contas).find(([, c]) => c.discord === (opcao(inter, "membro") || quem))?.[0];
+    if (!alvo || !contas[alvo]) return responder(env, inter, "Esse Letterboxd não estava sendo seguido.");
+    delete contas[alvo];
+    await salvarLetterboxd(env, contas);
+    return responder(env, inter, `Parei de postar os filmes de **${alvo}**.`);
+  }
+
+  if (!usuario) return responder(env, inter, "Informe o nome no Letterboxd: `/letterboxd usuario:NOME` (o que aparece em letterboxd.com/NOME).");
+  const dono = opcao(inter, "membro") || quem;
+  let feed;
+  try {
+    feed = await feedLetterboxd(usuario);
+  } catch (e) {
+    return responder(env, inter, `Não consegui acessar o Letterboxd agora (${e.message}). Tente de novo daqui a pouco.`);
+  }
+  if (!feed) return responder(env, inter, `Não achei **${usuario}** no Letterboxd. Use o nome que aparece em letterboxd.com/NOME.`);
+  for (const c of Object.values(contas)) if (c.discord === dono) delete c.discord;
+  contas[usuario] = {
+    usuario,
+    nome: feed.nome,
+    discord: dono,
+    ultimo: contas[usuario]?.ultimo || feed.itens[0]?.publicado || "1970",
+  };
+  await salvarLetterboxd(env, contas);
+  return responder(env, inter, `Pronto! <@${dono}> ↔ **[${usuario}](${LB}/${usuario}/)** no Letterboxd. Os próximos filmes vão aparecer no canal. 🎬`);
+}
+
+async function cmdFilmes(env, inter) {
+  const contas = await lerLetterboxd(env);
+  const alvo = resolverLetterboxd(inter, contas);
+  if (alvo.erro) return responder(env, inter, alvo.erro);
+  let feed;
+  try {
+    feed = await feedLetterboxd(alvo.usuario);
+  } catch (e) {
+    return responder(env, inter, `Não consegui acessar o Letterboxd agora (${e.message}).`);
+  }
+  if (!feed) return responder(env, inter, `Não achei **${alvo.usuario}** no Letterboxd.`);
+  if (!feed.itens.length) return responder(env, inter, `**${alvo.usuario}** ainda não registrou nenhum filme no diário.`);
+  const qtd = Math.min(15, Math.max(1, Number(opcao(inter, "quantidade")) || 10));
+  const linhas = feed.itens.slice(0, qtd).map((e) =>
+    `${e.nota ? estrelasCurtas(e.nota) : "—"}${e.curtiu ? " ❤️" : ""} **[${e.filme}${e.ano ? ` (${e.ano})` : ""}](${e.link})**` +
+    (e.tipo === "review" ? " · 📝" : "") + (e.rewatch ? " · 🔁" : "") + ` · ${quando(e.publicado)}`
+  );
+  const dono = alvo.conta?.discord;
+  const embed = {
+    color: COR_LB,
+    author: { name: `Últimos filmes de ${feed.nome}`, url: `${LB}/${alvo.usuario}/films/diary/` },
+    description: linhas.join("\n").slice(0, 4000),
+    footer: { text: "📝 = review · ❤️ = curtiu · 🔁 = rewatch · Letterboxd" },
+  };
+  if (feed.itens[0].poster) embed.thumbnail = { url: feed.itens[0].poster };
+  return responder(env, inter, { content: dono ? `<@${dono}>` : "", embeds: [embed] });
+}
+
+// Campo extra do /ranking e do resumo: quem mais assistiu filmes na semana.
+async function campoFilmesDaSemana(env) {
+  const contas = Object.entries(await lerLetterboxd(env));
+  if (!contas.length) return null;
+  const desde = dias(7);
+  const res = await Promise.all(
+    contas.map(async ([usuario, c]) => {
+      try {
+        const f = await feedLetterboxd(usuario);
+        return { usuario, c, filmes: (f?.itens || []).filter((e) => e.publicado >= desde) };
+      } catch {
+        return { usuario, c, filmes: [] };
+      }
+    })
+  );
+  const com = res.filter((r) => r.filmes.length).sort((a, b) => b.filmes.length - a.filmes.length);
+  if (!com.length) return null;
+  return {
+    name: "🎬 Filmes da semana (Letterboxd)",
+    value: com
+      .map((r, i) => {
+        const melhor = [...r.filmes].sort((a, b) => (b.nota || 0) - (a.nota || 0))[0];
+        return `${["🥇", "🥈", "🥉"][i] || `**${i + 1}.**`} ${r.c.discord ? `<@${r.c.discord}>` : `**${r.usuario}**`} — **${r.filmes.length}** filme${r.filmes.length > 1 ? "s" : ""}` +
+          (melhor?.nota ? ` · melhor: [${melhor.filme}](${melhor.link}) ${estrelasCurtas(melhor.nota)}` : "");
+      })
+      .join("\n")
+      .slice(0, 1024),
+  };
+}
+
 async function executar(env, inter) {
   const cmd = inter.data.name;
   const quem = inter.member?.user?.id || inter.user?.id;
@@ -653,9 +894,16 @@ async function executar(env, inter) {
       const nome = c.perfil?.username || n;
       return `• [${nome}](${SITE}/${nome}/)` + (c.discord ? ` — <@${c.discord}>` : " — *sem conta do Discord ligada*") + (c.notas === false ? " (só reviews)" : "");
     });
-    return responder(env, inter, linhas.length ? `**Seguindo ${linhas.length}:**\n${linhas.join("\n")}` : "Ninguém ainda. Use `/seguir`.");
+    const lb = Object.entries(await lerLetterboxd(env)).map(
+      ([u, c]) => `• [${u}](${LB}/${u}/)` + (c.discord ? ` — <@${c.discord}>` : "")
+    );
+    let txt = linhas.length ? `**🎵 Musicboard (${linhas.length}):**\n${linhas.join("\n")}` : "**🎵 Musicboard:** ninguém ainda. Use `/seguir`.";
+    txt += lb.length ? `\n\n**🎬 Letterboxd (${lb.length}):**\n${lb.join("\n")}` : "\n\n**🎬 Letterboxd:** ninguém ainda. Use `/letterboxd`.";
+    return responder(env, inter, txt.slice(0, 2000));
   }
 
+  if (cmd === "letterboxd") return cmdLetterboxd(env, inter);
+  if (cmd === "filmes") return cmdFilmes(env, inter);
   if (cmd === "ranking") return cmdRanking(env, inter, seguidos);
   if (cmd === "recomenda") return cmdRecomenda(env, inter, seguidos);
   if (cmd === "comparar") return cmdComparar(env, inter, seguidos);
@@ -737,6 +985,7 @@ export default {
       try { await importarChave(pk); ok(true, "Chave pública aceita"); } catch (e) { ok(false, "Chave pública recusada: " + e.message); }
       ok(!!env.DISCORD_BOT_TOKEN, "DISCORD_BOT_TOKEN preenchido");
       ok(String(env.DISCORD_WEBHOOK || "").startsWith("https://discord.com/api/webhooks/"), "DISCORD_WEBHOOK preenchido");
+      try { const f = await feedLetterboxd("letterboxd"); ok(!!f, "Letterboxd acessível"); } catch (e) { ok(false, "Letterboxd: " + e.message); }
       return new Response(linhas.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
     if (req.method !== "POST") return new Response("Bot do Musicboard online ✅");
@@ -764,6 +1013,7 @@ export default {
       ctx.waitUntil(registrarComandos(env).catch((e) => console.log(e.message)));
     }
     ctx.waitUntil(checar(env));
+    ctx.waitUntil(checarLetterboxd(env).catch((e) => console.log("letterboxd: " + e)));
     ctx.waitUntil(lerSeguidos(env).then((sg) => resumoSemanal(env, sg)).catch((e) => console.log("resumo: " + e)));
   },
 };
