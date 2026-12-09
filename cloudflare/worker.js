@@ -17,31 +17,37 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "1";
+const VERSAO_COMANDOS = "2";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
 const INICIAIS = ["pasocacoms", "azraeelxd", "micaelkjjk35", "k4m41"];
 
+// Tipos de opção do Discord: 3 = texto, 4 = número, 5 = sim/não, 6 = @membro
+const OPT_MEMBRO = { type: 6, name: "membro", description: "Membro do Discord (se não informar, é você)" };
+const OPT_USUARIO = { type: 3, name: "usuario", description: "Ou o nome no Musicboard (musicboard.app/NOME)" };
+
 const COMANDOS = [
   {
     name: "seguir",
-    description: "Começa a postar suas notas e reviews do Musicboard no canal",
+    description: "Liga uma conta do Discord a um perfil do Musicboard e posta as notas no canal",
     options: [
-      { type: 3, name: "usuario", description: "Seu nome no Musicboard (musicboard.app/NOME)", required: true },
+      { type: 3, name: "usuario", description: "Nome no Musicboard (musicboard.app/NOME)", required: true },
+      { type: 6, name: "membro", description: "De quem é esse perfil (se não informar, é você)" },
       { type: 5, name: "so_reviews", description: "Postar só reviews com texto, sem notas soltas (padrão: não)" },
     ],
   },
-  {
-    name: "parar",
-    description: "Para de postar as notas de um usuário",
-    options: [{ type: 3, name: "usuario", description: "Nome no Musicboard", required: true }],
-  },
+  { name: "parar", description: "Para de postar as notas de alguém", options: [OPT_MEMBRO, OPT_USUARIO] },
   { name: "lista", description: "Mostra quem o bot está seguindo" },
+  { name: "ultima", description: "Mostra a nota/review mais recente de alguém", options: [OPT_MEMBRO, OPT_USUARIO] },
   {
-    name: "ultima",
-    description: "Mostra a nota/review mais recente de alguém",
-    options: [{ type: 3, name: "usuario", description: "Nome no Musicboard", required: true }],
+    name: "musicas",
+    description: "Mostra as últimas notas que alguém deu no Musicboard",
+    options: [
+      OPT_MEMBRO,
+      OPT_USUARIO,
+      { type: 4, name: "quantidade", description: "Quantas mostrar (1 a 15, padrão 10)", min_value: 1, max_value: 15 },
+    ],
   },
 ];
 
@@ -178,7 +184,11 @@ async function checar(env) {
         let review = null;
         if (nota.review_uid) { review = await mb(`/reviews/${nota.review_uid}/`); gastos += 1; }
         if (review || cfg.notas) {
-          await postarWebhook(env, { embeds: [montarEmbed(nota, review, cfg.perfil)] });
+          await postarWebhook(env, {
+            content: cfg.discord ? `<@${cfg.discord}>` : undefined,
+            embeds: [montarEmbed(nota, review, cfg.perfil)],
+            allowed_mentions: { parse: [] }, // mostra a @menção sem notificar
+          });
           gastos += 1;
         }
         cfg.ultimo = nota.created_at;
@@ -253,62 +263,122 @@ const opcao = (i, nome) => i.data.options?.find((o) => o.name === nome)?.value;
 const limparNome = (s) => String(s || "").trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?musicboard\.app\//, "").replace(/\/.*$/, "").toLowerCase();
 
 async function responder(env, inter, corpo) {
+  const msg = typeof corpo === "string" ? { content: corpo } : corpo;
+  msg.allowed_mentions = { parse: [] }; // mostra @menções sem notificar ninguém
   await fetch(`https://discord.com/api/v10/webhooks/${env.DISCORD_APP_ID}/${inter.token}/messages/@original`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(typeof corpo === "string" ? { content: corpo } : corpo),
+    body: JSON.stringify(msg),
   });
+}
+
+// Descobre de qual perfil do Musicboard o comando está falando:
+// opção "usuario" > opção "membro" (@Discord) > quem usou o comando.
+async function resolverAlvo(inter, seguidos) {
+  const nome = limparNome(opcao(inter, "usuario"));
+  if (nome) return { nome };
+  const membro = opcao(inter, "membro");
+  const id = membro || inter.member?.user?.id || inter.user?.id;
+  const achado = Object.entries(seguidos).find(([, c]) => c.discord === id);
+  if (achado) return { nome: achado[0], discord: id };
+  return {
+    erro: membro
+      ? `<@${id}> ainda não ligou a conta do Musicboard. Peça pra usar \`/seguir usuario:NOME\`.`
+      : "Você ainda não ligou sua conta do Musicboard. Use `/seguir usuario:SEU_NOME` (o nome de musicboard.app/NOME).",
+  };
+}
+
+function quando(iso) {
+  const t = Math.floor(new Date(iso).getTime() / 1000);
+  return Number.isFinite(t) ? `<t:${t}:R>` : "";
+}
+
+function linhaNota(n) {
+  const c = n.content || {};
+  const titulo = c.type === "artist" ? c.name : c.title;
+  const artista = c.type === "artist" ? "" : c.artist?.name;
+  const link = SITE + (c.url_slug || "");
+  return (
+    `${estrelas(n.rating).split("  ")[0]} **[${titulo || "?"}](${link})**` +
+    (artista ? ` — ${artista}` : "") +
+    ` · ${TIPOS[c.type] || c.type || ""}` +
+    (n.review_uid ? " · 📝" : "") +
+    ` · ${quando(n.created_at)}`
+  );
 }
 
 async function executar(env, inter) {
   const cmd = inter.data.name;
   const quem = inter.member?.user?.id || inter.user?.id;
+  const seguidos = await lerSeguidos(env);
 
   if (cmd === "seguir") {
     const nome = limparNome(opcao(inter, "usuario"));
+    const dono = opcao(inter, "membro") || quem;
     const soReviews = opcao(inter, "so_reviews") === true;
     const u = nome && (await acharUsuario(nome));
     if (!u) return responder(env, inter, `Não achei **${nome || "?"}** no Musicboard. Use o nome que aparece em musicboard.app/NOME.`);
-    const seguidos = await lerSeguidos(env);
     const chave = u.username.toLowerCase();
     if (!seguidos[chave] && Object.keys(seguidos).length >= MAX_USUARIOS)
       return responder(env, inter, `O bot já está seguindo o máximo de ${MAX_USUARIOS} pessoas.`);
-    const ult = await notasDe(u.uid, 1);
+    // Uma conta do Discord fica ligada a um perfil só.
+    for (const c of Object.values(seguidos)) if (c.discord === dono) delete c.discord;
+    const ult = seguidos[chave]?.ultimo ? null : await notasDe(u.uid, 1);
     seguidos[chave] = {
+      ...seguidos[chave],
       uid: u.uid,
-      ultimo: seguidos[chave]?.ultimo || ult[0]?.created_at || "1970",
+      ultimo: seguidos[chave]?.ultimo || ult?.[0]?.created_at || "1970",
       notas: !soReviews,
       perfil: perfilResumido(u),
-      por: quem,
+      discord: dono,
+      pendente: undefined,
     };
     await salvarSeguidos(env, seguidos);
-    return responder(env, inter, `Pronto! As próximas ${soReviews ? "reviews" : "notas e reviews"} de **${u.username}** vão aparecer no canal. 🎶`);
-  }
-
-  if (cmd === "parar") {
-    const nome = limparNome(opcao(inter, "usuario"));
-    const seguidos = await lerSeguidos(env);
-    if (!seguidos[nome]) return responder(env, inter, `**${nome}** não estava sendo seguido.`);
-    delete seguidos[nome];
-    await salvarSeguidos(env, seguidos);
-    return responder(env, inter, `Parei de seguir **${nome}**.`);
+    return responder(env, inter, `Pronto! <@${dono}> ↔ **[${u.username}](${SITE}/${u.username}/)**. As próximas ${soReviews ? "reviews" : "notas e reviews"} vão aparecer no canal. 🎶`);
   }
 
   if (cmd === "lista") {
-    const nomes = Object.entries(await lerSeguidos(env)).map(
-      ([n, c]) => `• [${c.perfil?.username || n}](${SITE}/${c.perfil?.username || n}/)${c.notas ? "" : " (só reviews)"}`
-    );
-    return responder(env, inter, nomes.length ? `**Seguindo ${nomes.length}:**\n${nomes.join("\n")}` : "Ninguém ainda. Use `/seguir`.");
+    const linhas = Object.entries(seguidos).map(([n, c]) => {
+      const nome = c.perfil?.username || n;
+      return `• [${nome}](${SITE}/${nome}/)` + (c.discord ? ` — <@${c.discord}>` : " — *sem conta do Discord ligada*") + (c.notas === false ? " (só reviews)" : "");
+    });
+    return responder(env, inter, linhas.length ? `**Seguindo ${linhas.length}:**\n${linhas.join("\n")}` : "Ninguém ainda. Use `/seguir`.");
   }
 
+  const alvo = await resolverAlvo(inter, seguidos);
+  if (alvo.erro) return responder(env, inter, alvo.erro);
+
+  if (cmd === "parar") {
+    if (!seguidos[alvo.nome]) return responder(env, inter, `**${alvo.nome}** não estava sendo seguido.`);
+    delete seguidos[alvo.nome];
+    await salvarSeguidos(env, seguidos);
+    return responder(env, inter, `Parei de seguir **${alvo.nome}**.`);
+  }
+
+  const u = await acharUsuario(alvo.nome);
+  if (!u) return responder(env, inter, `Não achei **${alvo.nome}** no Musicboard.`);
+  const discord = alvo.discord || seguidos[alvo.nome]?.discord;
+
   if (cmd === "ultima") {
-    const nome = limparNome(opcao(inter, "usuario"));
-    const u = nome && (await acharUsuario(nome));
-    if (!u) return responder(env, inter, `Não achei **${nome || "?"}** no Musicboard.`);
     const [nota] = await notasDe(u.uid, 1);
     if (!nota) return responder(env, inter, `**${u.username}** ainda não deu nenhuma nota.`);
     const review = nota.review_uid ? await mb(`/reviews/${nota.review_uid}/`) : null;
-    return responder(env, inter, { embeds: [montarEmbed(nota, review, perfilResumido(u))] });
+    return responder(env, inter, { content: discord ? `<@${discord}>` : "", embeds: [montarEmbed(nota, review, perfilResumido(u))] });
+  }
+
+  if (cmd === "musicas") {
+    const qtd = Math.min(15, Math.max(1, Number(opcao(inter, "quantidade")) || 10));
+    const notas = await notasDe(u.uid, qtd);
+    if (!notas.length) return responder(env, inter, `**${u.username}** ainda não deu nenhuma nota.`);
+    const embed = {
+      color: COR,
+      author: { name: `Últimas notas de ${u.name || u.username}`, url: `${SITE}/${u.username}/` },
+      description: notas.map(linhaNota).join("\n").slice(0, 4000),
+      footer: { text: "📝 = tem review escrita · Musicboard" },
+    };
+    const foto = u.profile_picture_small || u.profile_picture;
+    if (foto) { embed.author.icon_url = foto; embed.thumbnail = { url: foto }; }
+    return responder(env, inter, { content: discord ? `<@${discord}>` : "", embeds: [embed] });
   }
 
   return responder(env, inter, "Comando desconhecido.");
