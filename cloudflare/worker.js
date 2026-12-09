@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "6";
+const VERSAO_COMANDOS = "7";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -75,6 +75,13 @@ const COMANDOS = [
   },
   { name: "recomendafilme", description: "Sorteia um filme que a galera amou e você ainda não viu" },
   {
+    name: "canalfilmes",
+    description: "Faz os filmes do Letterboxd serem postados neste canal",
+    default_member_permissions: "16", // só quem pode gerenciar canais
+    dm_permission: false,
+    options: [{ type: 5, name: "desligar", description: "Voltar a postar os filmes no canal padrão" }],
+  },
+  {
     name: "filme",
     description: "Mostra a nota de cada um da galera para um filme",
     options: [{ type: 3, name: "nome", description: "Nome do filme (pode incluir o ano)", required: true }],
@@ -129,7 +136,7 @@ const AJUDA = {
     { name: "💿 /album", value: "A nota de cada um da galera para um álbum.\nEx: `/album nome:Violeta Terno Rei`" },
     { name: "🎲 /recomenda", value: "Sorteia um álbum que a galera amou e você ainda não ouviu." },
     { name: "🛑 /parar", value: "Para de postar as notas de alguém.\nEx: `/parar` (você) ou `/parar membro:@pessoa`" },
-    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar. Pra parar: `/letterboxd parar:True`." },
+    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar. Pra parar: `/letterboxd parar:True`.\nAdmins: use `/canalfilmes` no canal onde os filmes devem aparecer." },
     { name: "🍿 Dinâmicas de filme", value: "`/filmes` últimos filmes · `/perfilfilmes` resumo de cinema · `/compararfilmes membro:@pessoa` compatibilidade · `/filme nome:Parasita` nota de cada um · `/recomendafilme` sorteia um filme que a galera amou" },
     { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana no canal." },
   ],
@@ -747,11 +754,36 @@ function embedFilme(e, conta, dono) {
   return { content: dono ? `<@${dono}>` : undefined, embeds: [embed], allowed_mentions: { parse: [] } };
 }
 
+// Posta como o próprio bot num canal (precisa das permissões Ver canal, Enviar mensagens e Inserir links).
+async function postarNoCanal(env, canal, payload) {
+  for (let i = 0; i < 3; i++) {
+    const r = await fetch(`https://discord.com/api/v10/channels/${canal}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (r.ok) return;
+    if (r.status === 429) {
+      const espera = Number((await r.json().catch(() => ({}))).retry_after || 2);
+      await new Promise((res) => setTimeout(res, (espera + 0.5) * 1000));
+      continue;
+    }
+    throw new Error(`Discord respondeu ${r.status} ao postar no canal`);
+  }
+}
+
+// Filmes vão pro canal escolhido com /canalfilmes; se não tiver, vão pro webhook padrão.
+async function postarFilme(env, payload, canal) {
+  if (canal) return postarNoCanal(env, canal, payload);
+  return postarWebhook(env, payload);
+}
+
 const lerLetterboxd = async (env) => (await env.KV.get("letterboxd", "json")) || {};
 const salvarLetterboxd = (env, d) => env.KV.put("letterboxd", JSON.stringify(d));
 
 async function checarLetterboxd(env) {
   const contas = await lerLetterboxd(env);
+  const canal = await env.KV.get("canal_filmes");
   const alterados = {};
   for (const [usuario, conta] of Object.entries(contas)) {
     try {
@@ -759,7 +791,7 @@ async function checarLetterboxd(env) {
       if (!feed) continue;
       const novas = feed.itens.filter((e) => e.publicado > conta.ultimo).reverse();
       for (const e of novas.slice(0, 5)) {
-        await postarWebhook(env, embedFilme(e, conta, conta.discord));
+        await postarFilme(env, embedFilme(e, conta, conta.discord), canal);
         alterados[usuario] = e.publicado;
       }
       if (novas.length > 5) alterados[usuario] = novas.at(-1).publicado; // não despeja um monte de uma vez
@@ -1062,6 +1094,23 @@ async function cmdFilme(env, inter) {
   return responder(env, inter, { embeds: [embed] });
 }
 
+async function cmdCanalFilmes(env, inter) {
+  if (opcao(inter, "desligar") === true) {
+    await env.KV.put("canal_filmes", "");
+    return responder(env, inter, "Pronto! Os filmes do Letterboxd voltam a ser postados no canal padrão.");
+  }
+  const canal = inter.channel_id || inter.channel?.id;
+  try {
+    await postarNoCanal(env, canal, { content: "🎬 A partir de agora, os filmes do Letterboxd da galera aparecem aqui!" });
+  } catch (e) {
+    return responder(env, inter,
+      "Não consegui postar neste canal. 😕 Confira se o bot tem as permissões **Ver canal**, **Enviar mensagens** e **Inserir links** aqui " +
+      "(Editar canal → Permissões → adicione o bot). Depois use `/canalfilmes` de novo.");
+  }
+  await env.KV.put("canal_filmes", canal);
+  return responder(env, inter, `Feito! Os filmes do Letterboxd agora vão para <#${canal}>. As músicas continuam no canal de antes.`);
+}
+
 async function executar(env, inter) {
   const cmd = inter.data.name;
   const quem = inter.member?.user?.id || inter.user?.id;
@@ -1111,6 +1160,7 @@ async function executar(env, inter) {
   if (cmd === "compararfilmes") return cmdCompararFilmes(env, inter);
   if (cmd === "recomendafilme") return cmdRecomendaFilme(env, inter);
   if (cmd === "filme") return cmdFilme(env, inter);
+  if (cmd === "canalfilmes") return cmdCanalFilmes(env, inter);
   if (cmd === "ranking") return cmdRanking(env, inter, seguidos);
   if (cmd === "recomenda") return cmdRecomenda(env, inter, seguidos);
   if (cmd === "comparar") return cmdComparar(env, inter, seguidos);
