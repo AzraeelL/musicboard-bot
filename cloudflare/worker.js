@@ -4,7 +4,7 @@
  * - Recebe os comandos /seguir, /parar, /lista e /ultima do Discord.
  * - A cada 5 minutos (Cron Trigger) olha as notas novas e posta no canal via webhook.
  *
- * Precisa (Settings → Variables and Secrets):
+ * Precisa (Settings → Variables and Secrets, ou como entradas dentro do KV):
  *   DISCORD_APP_ID      Application ID          (Developer Portal → General Information)
  *   DISCORD_PUBLIC_KEY  Public Key              (Developer Portal → General Information)
  *   DISCORD_BOT_TOKEN   token do bot  [secret]  (Developer Portal → Bot → Reset Token)
@@ -316,8 +316,21 @@ async function executar(env, inter) {
 
 // ------------------------------------------------------------------ entrada
 
+// As chaves podem estar nas variáveis do Worker OU como entradas dentro do KV.
+const CHAVES = ["DISCORD_APP_ID", "DISCORD_PUBLIC_KEY", "DISCORD_BOT_TOKEN", "DISCORD_WEBHOOK"];
+async function comConfig(env) {
+  const cfg = Object.create(env);
+  for (const k of CHAVES) {
+    let v = env[k];
+    if (!v && env.KV) v = await env.KV.get(k);
+    cfg[k] = String(v || "").trim();
+  }
+  return cfg;
+}
+
 export default {
-  async fetch(req, env, ctx) {
+  async fetch(req, envOriginal, ctx) {
+    const env = await comConfig(envOriginal);
     const url = new URL(req.url);
 
     if (req.method === "GET" && url.pathname === "/registrar") {
@@ -352,7 +365,8 @@ export default {
     return new Response("tipo não suportado", { status: 400 });
   },
 
-  async scheduled(event, env, ctx) {
+  async scheduled(event, envOriginal, ctx) {
+    const env = await comConfig(envOriginal);
     if ((await env.KV.get("comandos")) !== VERSAO_COMANDOS) {
       ctx.waitUntil(registrarComandos(env).catch((e) => console.log(e.message)));
     }
