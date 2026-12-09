@@ -1,0 +1,35 @@
+name: Reviews do Musicboard
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # a cada 10 minutos (o GitHub pode atrasar um pouco)
+  workflow_dispatch:          # botão "Run workflow" pra rodar na hora
+
+permissions:
+  contents: write             # pra salvar o estado.json
+
+concurrency:
+  group: musicboard
+  cancel-in-progress: false
+
+jobs:
+  checar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Procurar reviews novas
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: python checar.py
+
+      - name: Salvar estado
+        run: |
+          git config user.name "musicboard-bot"
+          git config user.email "musicboard-bot@users.noreply.github.com"
+          git add estado.json
+          git diff --cached --quiet || (git commit -m "Atualiza estado" && git push)
