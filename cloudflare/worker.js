@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "5";
+const VERSAO_COMANDOS = "6";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -60,6 +60,24 @@ const COMANDOS = [
       { type: 6, name: "membro", description: "De quem é esse perfil (se não informar, é você)" },
       { type: 5, name: "parar", description: "Parar de postar os filmes dessa pessoa" },
     ],
+  },
+  { name: "perfilfilmes", description: "Resumo de cinema de alguém: média, notas por estrela, década favorita", options: [
+      { type: 6, name: "membro", description: "Membro do Discord (se não informar, é você)" },
+      { type: 3, name: "usuario", description: "Ou o nome no Letterboxd" },
+    ] },
+  {
+    name: "compararfilmes",
+    description: "Compatibilidade de cinema entre duas pessoas",
+    options: [
+      { type: 6, name: "membro", description: "Quem comparar", required: true },
+      { type: 6, name: "outro", description: "Com quem (se não informar, é você)" },
+    ],
+  },
+  { name: "recomendafilme", description: "Sorteia um filme que a galera amou e você ainda não viu" },
+  {
+    name: "filme",
+    description: "Mostra a nota de cada um da galera para um filme",
+    options: [{ type: 3, name: "nome", description: "Nome do filme (pode incluir o ano)", required: true }],
   },
   {
     name: "filmes",
@@ -111,7 +129,8 @@ const AJUDA = {
     { name: "💿 /album", value: "A nota de cada um da galera para um álbum.\nEx: `/album nome:Violeta Terno Rei`" },
     { name: "🎲 /recomenda", value: "Sorteia um álbum que a galera amou e você ainda não ouviu." },
     { name: "🛑 /parar", value: "Para de postar as notas de alguém.\nEx: `/parar` (você) ou `/parar membro:@pessoa`" },
-    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar.\n`/filmes membro:@pessoa` mostra os últimos filmes. Pra parar: `/letterboxd parar:True`." },
+    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar. Pra parar: `/letterboxd parar:True`." },
+    { name: "🍿 Dinâmicas de filme", value: "`/filmes` últimos filmes · `/perfilfilmes` resumo de cinema · `/compararfilmes membro:@pessoa` compatibilidade · `/filme nome:Parasita` nota de cada um · `/recomendafilme` sorteia um filme que a galera amou" },
     { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana no canal." },
   ],
   footer: { text: "📝 nas listas = a nota tem review escrita · ★ = 1 estrela, ½ = meia" },
@@ -698,6 +717,7 @@ async function feedLetterboxd(usuario) {
       rewatch: tagXml(it, "letterboxd:rewatch") === "Yes",
       spoiler: /\(contains spoilers\)/i.test(titulo),
       poster: (desc.match(/<img[^>]+src="([^"]+)"/i) || [])[1] || null,
+      tmdb: tagXml(it, "tmdb:movieId") || null,
       texto,
     };
   });
@@ -859,6 +879,189 @@ async function campoFilmesDaSemana(env) {
   };
 }
 
+// ------------------------------------------------------------------ Letterboxd: dinâmicas
+
+const chaveFilme = (e) => e.tmdb || `${e.filme}|${e.ano}`.toLowerCase();
+const nomeFilme = (e) => `${e.filme}${e.ano ? ` (${e.ano})` : ""}`;
+const paginaFilme = (e) => e.link.replace(/letterboxd\.com\/[^/]+\/film\/([^/]+)\/.*$/, "letterboxd.com/film/$1/");
+const quemLb = (usuario, c) => (c?.discord ? `<@${c.discord}>` : `**${usuario}**`);
+
+async function feedsDaGalera(env, contas) {
+  return Promise.all(
+    Object.entries(contas).map(async ([usuario, c]) => {
+      try {
+        return { usuario, c, itens: (await feedLetterboxd(usuario))?.itens || [] };
+      } catch {
+        return { usuario, c, itens: [] };
+      }
+    })
+  );
+}
+
+async function cmdPerfilFilmes(env, inter) {
+  const contas = await lerLetterboxd(env);
+  const alvo = resolverLetterboxd(inter, contas);
+  if (alvo.erro) return responder(env, inter, alvo.erro);
+  const feed = await feedLetterboxd(alvo.usuario).catch((e) => ({ erro: e.message }));
+  if (feed?.erro) return responder(env, inter, `Não consegui acessar o Letterboxd agora (${feed.erro}).`);
+  if (!feed) return responder(env, inter, `Não achei **${alvo.usuario}** no Letterboxd.`);
+  const it = feed.itens;
+  if (!it.length) return responder(env, inter, `**${alvo.usuario}** ainda não registrou nenhum filme no diário.`);
+
+  const comNota = it.filter((e) => e.nota);
+  const m = media(comNota.map((e) => e.nota));
+  const porNota = Array.from({ length: 10 }, (_, i) => comNota.filter((e) => e.nota === i + 1).length);
+  const maior = Math.max(...porNota, 1);
+  const barras = porNota
+    .map((c, i) => ({ c, n: i + 1 }))
+    .reverse()
+    .filter((x) => x.n % 2 === 0 || x.c)
+    .map(({ c, n }) => `\`${(n / 2).toFixed(1)}★\` ${"█".repeat(Math.round((c / maior) * 12)) || "▏"} ${c}`)
+    .join("\n");
+  const decadas = {};
+  for (const e of it) if (e.ano) decadas[`${String(e.ano).slice(0, 3)}0`] = (decadas[`${String(e.ano).slice(0, 3)}0`] || 0) + 1;
+  const decada = Object.entries(decadas).sort((a, b) => b[1] - a[1])[0];
+  const melhores = [...comNota].sort((a, b) => b.nota - a.nota || (b.curtiu ? 1 : 0) - (a.curtiu ? 1 : 0)).slice(0, 3);
+  const desde = it.at(-1).publicado;
+
+  const embed = {
+    color: COR_LB,
+    author: { name: `Perfil de cinema — ${feed.nome}`, url: `${LB}/${alvo.usuario}/` },
+    description: (alvo.conta?.discord ? `<@${alvo.conta.discord}>\n` : "") + (comNota.length ? barras : "*Nenhuma nota nos filmes recentes.*"),
+    fields: [
+      { name: "Filmes", value: String(it.length), inline: true },
+      { name: "Média", value: comNota.length ? `${estrelasCurtas(Math.round(m))} (${(m / 2).toFixed(2)})` : "—", inline: true },
+      { name: "Reviews", value: String(it.filter((e) => e.tipo === "review").length), inline: true },
+      { name: "❤️ Curtidos", value: String(it.filter((e) => e.curtiu).length), inline: true },
+      { name: "🔁 Rewatches", value: String(it.filter((e) => e.rewatch).length), inline: true },
+      { name: "📅 Década favorita", value: decada ? `Anos ${decada[0].slice(2)} (${decada[1]})` : "—", inline: true },
+    ],
+    footer: { text: `Baseado nos ${it.length} registros mais recentes do diário · Letterboxd` },
+    timestamp: desde,
+  };
+  if (melhores.length) embed.fields.push({ name: "🏆 Mais bem avaliados", value: melhores.map((e) => `${estrelasCurtas(e.nota)}${e.curtiu ? " ❤️" : ""} [${nomeFilme(e)}](${e.link})`).join("\n") });
+  if (it[0].poster) embed.thumbnail = { url: it[0].poster };
+  return responder(env, inter, { embeds: [embed] });
+}
+
+async function cmdCompararFilmes(env, inter) {
+  const quem = inter.member?.user?.id || inter.user?.id;
+  const contas = await lerLetterboxd(env);
+  const ids = [opcao(inter, "membro"), opcao(inter, "outro") || quem];
+  if (ids[0] === ids[1]) return responder(env, inter, "Escolha duas pessoas diferentes. 😅");
+  const pessoas = ids.map((id) => Object.entries(contas).find(([, c]) => c.discord === id));
+  const falta = ids.find((id, i) => !pessoas[i]);
+  if (falta) return responder(env, inter, `<@${falta}> ainda não ligou o Letterboxd. Use \`/letterboxd usuario:NOME\`.`);
+
+  const [fa, fb] = await Promise.all(pessoas.map(([u]) => feedLetterboxd(u).catch(() => null)));
+  if (!fa || !fb) return responder(env, inter, "Não consegui acessar o Letterboxd agora. Tente de novo daqui a pouco.");
+  const [A, B] = pessoas.map(([u, c]) => quemLb(u, c));
+  const mapaB = new Map(fb.itens.map((e) => [chaveFilme(e), e]));
+  const comuns = fa.itens.filter((e) => mapaB.has(chaveFilme(e))).map((e) => [e, mapaB.get(chaveFilme(e))]);
+  // um filme pode aparecer duas vezes (rewatch): fica só um par por filme
+  const vistos = new Set();
+  const unicos = comuns.filter(([e]) => !vistos.has(chaveFilme(e)) && vistos.add(chaveFilme(e)));
+  if (!unicos.length)
+    return responder(env, inter, `${A} e ${B} não assistiram nenhum filme em comum nos diários recentes. 🍿`);
+
+  const comNota = unicos.filter(([a, b]) => a.nota && b.nota);
+  const fields = [];
+  let titulo = `🎬 ${unicos.length} filme${unicos.length > 1 ? "s" : ""} em comum`;
+  let descricao = `${A} × ${B}`;
+  if (comNota.length) {
+    const difs = comNota.map(([a, b]) => Math.abs(a.nota - b.nota));
+    const compat = Math.round(100 - (media(difs) / 9) * 100);
+    const emoji = compat >= 85 ? "💞" : compat >= 70 ? "🤝" : compat >= 50 ? "😐" : "⚔️";
+    titulo = `${emoji} Compatibilidade de cinema: ${compat}%`;
+    descricao += `\n**${unicos.length}** filme${unicos.length > 1 ? "s" : ""} em comum · diferença média de ${(media(difs) / 2).toFixed(1)}★`;
+    const treta = comNota[difs.indexOf(Math.max(...difs))];
+    if (Math.max(...difs) >= 3)
+      fields.push({ name: "⚔️ Maior treta", value: `[${nomeFilme(treta[0])}](${paginaFilme(treta[0])})\n${A} ${estrelasCurtas(treta[0].nota)} vs ${B} ${estrelasCurtas(treta[1].nota)}` });
+  }
+  const amam = unicos.filter(([a, b]) => (a.nota >= 8 || a.curtiu) && (b.nota >= 8 || b.curtiu)).slice(0, 4);
+  if (amam.length) fields.push({ name: "❤️ Os dois amaram", value: amam.map(([a]) => `[${nomeFilme(a)}](${paginaFilme(a)})`).join("\n") });
+  else fields.push({ name: "🎞️ Em comum", value: unicos.slice(0, 5).map(([a]) => `[${nomeFilme(a)}](${paginaFilme(a)})`).join("\n") });
+
+  return responder(env, inter, {
+    embeds: [{ color: COR_LB, title: titulo, description: descricao, fields, footer: { text: "Baseado nos diários recentes de cada um · Letterboxd" } }],
+  });
+}
+
+async function cmdRecomendaFilme(env, inter) {
+  const quem = inter.member?.user?.id || inter.user?.id;
+  const contas = await lerLetterboxd(env);
+  if (!Object.keys(contas).length) return responder(env, inter, "Ninguém ligou o Letterboxd ainda. Use `/letterboxd usuario:NOME`.");
+  const feeds = await feedsDaGalera(env, contas);
+  const meu = feeds.find((f) => f.c.discord === quem);
+  const jaVi = new Set((meu?.itens || []).map(chaveFilme));
+  const candidatos = [];
+  const vistos = new Set();
+  for (const f of feeds) {
+    if (f === meu) continue;
+    for (const e of f.itens) {
+      const k = chaveFilme(e);
+      if ((e.nota >= 9 || (e.curtiu && e.nota >= 8)) && !jaVi.has(k) && !vistos.has(k)) {
+        vistos.add(k);
+        candidatos.push({ e, f });
+      }
+    }
+  }
+  if (!candidatos.length) return responder(env, inter, "Não achei nenhum filme que a galera amou recentemente e que você ainda não tenha visto. 🍿");
+  const { e, f } = candidatos[Math.floor(Math.random() * candidatos.length)];
+  const embed = {
+    color: COR_LB,
+    author: { name: "🎲 Recomendação de filme da galera" },
+    title: nomeFilme(e).slice(0, 256),
+    url: paginaFilme(e),
+    description: `${quemLb(f.usuario, f.c)} deu **${estrelas(e.nota)}**${e.curtiu ? " ❤️" : ""} ${quando(e.publicado)}.` +
+      (e.tipo === "review" ? `\n[Ler a review](${e.link})` : "") + (meu ? "\nE você ainda não registrou esse. Bora ver? 🍿" : ""),
+    footer: { text: "Letterboxd" },
+  };
+  if (e.poster) embed.thumbnail = { url: e.poster };
+  return responder(env, inter, { embeds: [embed] });
+}
+
+async function cmdFilme(env, inter) {
+  const busca = String(opcao(inter, "nome") || "").trim();
+  const sem = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  const palavras = sem(busca).split(/\s+/).filter(Boolean);
+  const contas = await lerLetterboxd(env);
+  if (!Object.keys(contas).length) return responder(env, inter, "Ninguém ligou o Letterboxd ainda. Use `/letterboxd usuario:NOME`.");
+  const feeds = await feedsDaGalera(env, contas);
+
+  // Agrupa por filme todas as entradas que batem com a busca.
+  const grupos = new Map();
+  for (const f of feeds)
+    for (const e of f.itens) {
+      const txt = sem(`${e.filme} ${e.ano}`);
+      const pontos = palavras.filter((p) => txt.includes(p)).length;
+      if (pontos < Math.max(1, Math.ceil(palavras.length * 0.6))) continue;
+      const k = chaveFilme(e);
+      if (!grupos.has(k)) grupos.set(k, { e, pontos, exato: sem(e.filme) === sem(busca), quem: new Map() });
+      const g = grupos.get(k);
+      if (!g.quem.has(f.usuario)) g.quem.set(f.usuario, { f, e }); // fica com o registro mais recente
+    }
+  const escolha = [...grupos.values()].sort((a, b) => b.exato - a.exato || b.pontos - a.pontos || b.quem.size - a.quem.size)[0];
+  if (!escolha)
+    return responder(env, inter, `Ninguém da galera registrou **${busca}** recentemente no Letterboxd. [Procurar no Letterboxd](${LB}/search/films/${encodeURIComponent(busca)}/)`);
+
+  const regs = [...escolha.quem.values()].sort((a, b) => (b.e.nota || 0) - (a.e.nota || 0));
+  const comNota = regs.filter((r) => r.e.nota);
+  const m = media(comNota.map((r) => r.e.nota));
+  const embed = {
+    color: COR_LB,
+    title: nomeFilme(escolha.e).slice(0, 256),
+    url: paginaFilme(escolha.e),
+    description:
+      (comNota.length ? `**Média da galera: ${estrelasCurtas(Math.round(m))} (${(m / 2).toFixed(1)})** · ` : "") +
+      `${regs.length} pessoa${regs.length > 1 ? "s" : ""}\n\n` +
+      regs.map((r) => `${r.e.nota ? estrelasCurtas(r.e.nota) : "—"}${r.e.curtiu ? " ❤️" : ""} ${quemLb(r.f.usuario, r.f.c)}${r.e.tipo === "review" ? ` · [📝 review](${r.e.link})` : ""}${r.e.rewatch ? " · 🔁" : ""}`).join("\n"),
+    footer: { text: grupos.size > 1 ? "Não era esse? Inclua o ano · Diários recentes · Letterboxd" : "Diários recentes · Letterboxd" },
+  };
+  if (escolha.e.poster) embed.thumbnail = { url: escolha.e.poster };
+  return responder(env, inter, { embeds: [embed] });
+}
+
 async function executar(env, inter) {
   const cmd = inter.data.name;
   const quem = inter.member?.user?.id || inter.user?.id;
@@ -904,6 +1107,10 @@ async function executar(env, inter) {
 
   if (cmd === "letterboxd") return cmdLetterboxd(env, inter);
   if (cmd === "filmes") return cmdFilmes(env, inter);
+  if (cmd === "perfilfilmes") return cmdPerfilFilmes(env, inter);
+  if (cmd === "compararfilmes") return cmdCompararFilmes(env, inter);
+  if (cmd === "recomendafilme") return cmdRecomendaFilme(env, inter);
+  if (cmd === "filme") return cmdFilme(env, inter);
   if (cmd === "ranking") return cmdRanking(env, inter, seguidos);
   if (cmd === "recomenda") return cmdRecomenda(env, inter, seguidos);
   if (cmd === "comparar") return cmdComparar(env, inter, seguidos);
