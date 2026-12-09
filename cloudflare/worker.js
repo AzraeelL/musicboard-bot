@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "8";
+const VERSAO_COMANDOS = "9";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -76,7 +76,7 @@ const COMANDOS = [
   { name: "recomendafilme", description: "Sorteia um filme que a galera amou e você ainda não viu" },
   {
     name: "canal",
-    description: "Escolhe o canal onde o bot posta músicas, filmes ou o resumo da semana",
+    description: "Escolhe em qual canal o bot posta músicas, filmes ou o resumo da semana",
     default_member_permissions: "16", // só quem pode gerenciar canais
     dm_permission: false,
     options: [
@@ -88,7 +88,7 @@ const COMANDOS = [
           { name: "📅 Resumo da semana", value: "resumo" },
         ],
       },
-      { type: 5, name: "desligar", description: "Remover o canal escolhido para esse tipo" },
+      { type: 7, name: "canal", description: "Em qual canal postar", required: true, channel_types: [0, 5] }, // texto e anúncios
     ],
   },
   {
@@ -147,7 +147,7 @@ const AJUDA = {
     { name: "🎲 /recomenda", value: "Sorteia um álbum que a galera amou e você ainda não ouviu." },
     { name: "🛑 /parar", value: "Para de postar as notas de alguém.\nEx: `/parar` (você) ou `/parar membro:@pessoa`" },
     { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar. Pra parar: `/letterboxd parar:True`." },
-    { name: "⚙️ Admins", value: "Use `/canal tipo:Músicas` (ou Filmes, ou Resumo) no canal onde cada coisa deve aparecer." },
+    { name: "⚙️ Admins", value: "`/canal`: escolha o tipo (Músicas, Filmes ou Resumo) e depois o canal. Filmes e resumo vão pro canal das músicas se não tiverem um próprio." },
     { name: "🍿 Dinâmicas de filme", value: "`/filmes` últimos filmes · `/perfilfilmes` resumo de cinema · `/compararfilmes membro:@pessoa` compatibilidade · `/filme nome:Parasita` nota de cada um · `/recomendafilme` sorteia um filme que a galera amou" },
     { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana no canal." },
   ],
@@ -1119,24 +1119,18 @@ const NOMES_TIPO = { musicas: "🎵 músicas", filmes: "🎬 filmes", resumo: "�
 async function cmdCanal(env, inter) {
   const tipo = opcao(inter, "tipo");
   if (!NOMES_TIPO[tipo]) return responder(env, inter, "Tipo inválido.");
-  const chave = `canal_${tipo}`;
-  if (opcao(inter, "desligar") === true) {
-    await env.KV.put(chave, "");
-    const volta = tipo === "musicas" ? (env.DISCORD_WEBHOOK ? "o webhook antigo" : "lugar nenhum até você definir outro canal") : "o canal de músicas";
-    return responder(env, inter, `Pronto! Os posts de ${NOMES_TIPO[tipo]} agora vão para ${volta}.`);
-  }
-  const canal = inter.channel_id || inter.channel?.id;
+  const canal = opcao(inter, "canal") || inter.channel_id;
   try {
     await postarNoCanal(env, canal, { content: `✅ A partir de agora, os posts de **${NOMES_TIPO[tipo]}** aparecem aqui!` });
   } catch {
     return responder(env, inter,
-      "Não consegui postar neste canal. 😕 Confira se o bot tem as permissões **Ver canal**, **Enviar mensagens** e **Inserir links** aqui " +
+      `Não consegui postar em <#${canal}>. 😕 O bot precisa das permissões **Ver canal**, **Enviar mensagens** e **Inserir links** lá ` +
       "(Editar canal → Permissões → adicione o bot). Depois use `/canal` de novo.");
   }
-  await env.KV.put(chave, canal);
+  await env.KV.put(`canal_${tipo}`, canal);
   const d = await destinos(env);
-  const linha = (t) => `${NOMES_TIPO[t]}: ${d[t] ? `<#${d[t]}>` : env.DISCORD_WEBHOOK ? "webhook antigo" : "*nenhum*"}`;
-  return responder(env, inter, `Feito!\n${["musicas", "filmes", "resumo"].map(linha).join("\n")}`);
+  const linha = (t) => `${NOMES_TIPO[t]} → ${d[t] ? `<#${d[t]}>` : env.DISCORD_WEBHOOK ? "webhook antigo" : "*nenhum*"}`;
+  return responder(env, inter, `Feito! Configuração atual:\n${["musicas", "filmes", "resumo"].map(linha).join("\n")}`);
 }
 
 async function executar(env, inter) {
