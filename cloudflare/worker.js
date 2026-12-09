@@ -1274,7 +1274,10 @@ export default {
         ok(!!d.musicas || !!env.DISCORD_WEBHOOK, d.musicas ? "Canal de músicas definido" : env.DISCORD_WEBHOOK ? "Músicas ainda pelo webhook antigo (use /canal tipo:Músicas)" : "Nenhum canal de músicas (use /canal tipo:Músicas)");
         if (d.musicas) ok(true, `Filmes: ${d.filmes === d.musicas ? "mesmo canal das músicas" : "canal próprio"} · Resumo: ${d.resumo === d.musicas ? "mesmo canal das músicas" : "canal próprio"}`);
       }
-      try { const f = await feedLetterboxd("letterboxd"); ok(!!f, "Letterboxd acessível"); } catch (e) { ok(false, "Letterboxd: " + e.message); }
+      try {
+        const r = await fetch(`${LB}/reactbot/rss/`, { headers: { "User-Agent": "Mozilla/5.0 (compatible; musicboard-discord-bot)" } });
+        ok(r.ok, r.ok ? "Letterboxd acessível" : `Letterboxd bloqueou ou falhou (HTTP ${r.status})`);
+      } catch (e) { ok(false, "Letterboxd: " + e.message); }
       return new Response(linhas.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
     if (req.method !== "POST") return new Response("Bot do Musicboard online ✅");
