@@ -219,14 +219,31 @@ function hexParaBytes(hex) {
   return b;
 }
 
+// O Cloudflare aceita Ed25519 com dois nomes, dependendo da versão do Worker.
+const ALGORITMOS = [{ name: "Ed25519" }, { name: "NODE-ED25519", namedCurve: "NODE-ED25519" }];
+
+async function importarChave(chavePublica) {
+  const bytes = hexParaBytes(String(chavePublica || "").trim());
+  let ultimoErro;
+  for (const alg of ALGORITMOS) {
+    try {
+      return [await crypto.subtle.importKey("raw", bytes, alg, false, ["verify"]), alg];
+    } catch (e) {
+      ultimoErro = e;
+    }
+  }
+  throw ultimoErro;
+}
+
 async function assinaturaValida(req, corpo, chavePublica) {
   const sig = req.headers.get("X-Signature-Ed25519");
   const ts = req.headers.get("X-Signature-Timestamp");
   if (!sig || !ts) return false;
   try {
-    const chave = await crypto.subtle.importKey("raw", hexParaBytes(chavePublica), { name: "Ed25519" }, false, ["verify"]);
-    return await crypto.subtle.verify("Ed25519", chave, hexParaBytes(sig), new TextEncoder().encode(ts + corpo));
-  } catch {
+    const [chave, alg] = await importarChave(chavePublica);
+    return await crypto.subtle.verify(alg, chave, hexParaBytes(sig), new TextEncoder().encode(ts + corpo));
+  } catch (e) {
+    console.log("Erro verificando assinatura: " + e);
     return false;
   }
 }
@@ -306,6 +323,18 @@ export default {
     if (req.method === "GET" && url.pathname === "/registrar") {
       await registrarComandos(env);
       return new Response("Comandos registrados! Podem levar alguns minutos para aparecer no Discord.");
+    }
+    if (req.method === "GET" && url.pathname === "/diagnostico") {
+      const linhas = [];
+      const ok = (c, t) => linhas.push(`${c ? "✅" : "❌"} ${t}`);
+      ok(!!env.KV, "KV ligado com o nome KV (Bindings)");
+      ok(/^\d{15,22}$/.test(String(env.DISCORD_APP_ID || "").trim()), "DISCORD_APP_ID (só números)");
+      const pk = String(env.DISCORD_PUBLIC_KEY || "").trim();
+      ok(/^[0-9a-f]{64}$/i.test(pk), `DISCORD_PUBLIC_KEY (64 letras/números; recebi ${pk.length} caracteres)`);
+      try { await importarChave(pk); ok(true, "Chave pública aceita"); } catch (e) { ok(false, "Chave pública recusada: " + e.message); }
+      ok(!!env.DISCORD_BOT_TOKEN, "DISCORD_BOT_TOKEN preenchido");
+      ok(String(env.DISCORD_WEBHOOK || "").startsWith("https://discord.com/api/webhooks/"), "DISCORD_WEBHOOK preenchido");
+      return new Response(linhas.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
     if (req.method !== "POST") return new Response("Bot do Musicboard online ✅");
 
