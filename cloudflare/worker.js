@@ -8,7 +8,7 @@
  *   DISCORD_APP_ID      Application ID          (Developer Portal → General Information)
  *   DISCORD_PUBLIC_KEY  Public Key              (Developer Portal → General Information)
  *   DISCORD_BOT_TOKEN   token do bot  [secret]  (Developer Portal → Bot → Reset Token)
- *   DISCORD_WEBHOOK     URL do webhook [secret] (canal → Integrações → Webhooks)
+ *   DISCORD_WEBHOOK     (opcional, antigo) só é usado se nenhum canal for definido com /canal
  * E um KV namespace ligado com o nome KV (Bindings).
  */
 
@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "7";
+const VERSAO_COMANDOS = "8";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -75,11 +75,21 @@ const COMANDOS = [
   },
   { name: "recomendafilme", description: "Sorteia um filme que a galera amou e você ainda não viu" },
   {
-    name: "canalfilmes",
-    description: "Faz os filmes do Letterboxd serem postados neste canal",
+    name: "canal",
+    description: "Escolhe o canal onde o bot posta músicas, filmes ou o resumo da semana",
     default_member_permissions: "16", // só quem pode gerenciar canais
     dm_permission: false,
-    options: [{ type: 5, name: "desligar", description: "Voltar a postar os filmes no canal padrão" }],
+    options: [
+      {
+        type: 3, name: "tipo", description: "O que vai ser postado neste canal", required: true,
+        choices: [
+          { name: "🎵 Músicas (Musicboard)", value: "musicas" },
+          { name: "🎬 Filmes (Letterboxd)", value: "filmes" },
+          { name: "📅 Resumo da semana", value: "resumo" },
+        ],
+      },
+      { type: 5, name: "desligar", description: "Remover o canal escolhido para esse tipo" },
+    ],
   },
   {
     name: "filme",
@@ -136,7 +146,8 @@ const AJUDA = {
     { name: "💿 /album", value: "A nota de cada um da galera para um álbum.\nEx: `/album nome:Violeta Terno Rei`" },
     { name: "🎲 /recomenda", value: "Sorteia um álbum que a galera amou e você ainda não ouviu." },
     { name: "🛑 /parar", value: "Para de postar as notas de alguém.\nEx: `/parar` (você) ou `/parar membro:@pessoa`" },
-    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar. Pra parar: `/letterboxd parar:True`.\nAdmins: use `/canalfilmes` no canal onde os filmes devem aparecer." },
+    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar. Pra parar: `/letterboxd parar:True`." },
+    { name: "⚙️ Admins", value: "Use `/canal tipo:Músicas` (ou Filmes, ou Resumo) no canal onde cada coisa deve aparecer." },
     { name: "🍿 Dinâmicas de filme", value: "`/filmes` últimos filmes · `/perfilfilmes` resumo de cinema · `/compararfilmes membro:@pessoa` compatibilidade · `/filme nome:Parasita` nota de cada um · `/recomendafilme` sorteia um filme que a galera amou" },
     { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana no canal." },
   ],
@@ -249,8 +260,22 @@ async function postarWebhook(env, payload) {
   }
 }
 
+// Onde cada tipo de post vai. Filmes e resumo usam o canal de músicas se não tiverem um próprio.
+async function destinos(env) {
+  const [musicas, filmes, resumo] = await Promise.all(["canal_musicas", "canal_filmes", "canal_resumo"].map((k) => env.KV.get(k)));
+  return { musicas: musicas || "", filmes: filmes || musicas || "", resumo: resumo || musicas || "" };
+}
+
+// Posta pelo bot no canal; o webhook antigo só é usado enquanto nenhum canal foi definido.
+async function postar(env, canal, payload) {
+  if (canal) return postarNoCanal(env, canal, payload);
+  if (env.DISCORD_WEBHOOK) return postarWebhook(env, payload);
+  throw new Error("Nenhum canal definido. Use /canal no Discord.");
+}
+
 async function checar(env) {
   const seguidos = await lerSeguidos(env);
+  const destino = (await destinos(env)).musicas;
   const alterados = {}; // nome -> novo cfg (ou null = remover)
   let gastos = 1;
 
@@ -276,7 +301,7 @@ async function checar(env) {
         let review = null;
         if (nota.review_uid) { review = await mb(`/reviews/${nota.review_uid}/`); gastos += 1; }
         if (review || cfg.notas) {
-          await postarWebhook(env, {
+          await postar(env, destino, {
             content: cfg.discord ? `<@${cfg.discord}>` : undefined,
             embeds: [montarEmbed(nota, review, cfg.perfil)],
             allowed_mentions: { parse: [] }, // mostra a @menção sem notificar
@@ -484,7 +509,7 @@ async function resumoSemanal(env, seguidos) {
   if ((await env.KV.get("resumo")) === marca) return;
   await env.KV.put("resumo", marca);
   const embed = await rankingCompleto(env, seguidos, "📅 Resumo da semana");
-  if (embed) await postarWebhook(env, { embeds: [embed], allowed_mentions: { parse: [] } });
+  if (embed) await postar(env, (await destinos(env)).resumo, { embeds: [embed], allowed_mentions: { parse: [] } });
 }
 
 async function cmdRecomenda(env, inter, seguidos) {
@@ -772,18 +797,13 @@ async function postarNoCanal(env, canal, payload) {
   }
 }
 
-// Filmes vão pro canal escolhido com /canalfilmes; se não tiver, vão pro webhook padrão.
-async function postarFilme(env, payload, canal) {
-  if (canal) return postarNoCanal(env, canal, payload);
-  return postarWebhook(env, payload);
-}
 
 const lerLetterboxd = async (env) => (await env.KV.get("letterboxd", "json")) || {};
 const salvarLetterboxd = (env, d) => env.KV.put("letterboxd", JSON.stringify(d));
 
 async function checarLetterboxd(env) {
   const contas = await lerLetterboxd(env);
-  const canal = await env.KV.get("canal_filmes");
+  const canal = (await destinos(env)).filmes;
   const alterados = {};
   for (const [usuario, conta] of Object.entries(contas)) {
     try {
@@ -791,7 +811,7 @@ async function checarLetterboxd(env) {
       if (!feed) continue;
       const novas = feed.itens.filter((e) => e.publicado > conta.ultimo).reverse();
       for (const e of novas.slice(0, 5)) {
-        await postarFilme(env, embedFilme(e, conta, conta.discord), canal);
+        await postar(env, canal, embedFilme(e, conta, conta.discord));
         alterados[usuario] = e.publicado;
       }
       if (novas.length > 5) alterados[usuario] = novas.at(-1).publicado; // não despeja um monte de uma vez
@@ -1094,21 +1114,29 @@ async function cmdFilme(env, inter) {
   return responder(env, inter, { embeds: [embed] });
 }
 
-async function cmdCanalFilmes(env, inter) {
+const NOMES_TIPO = { musicas: "🎵 músicas", filmes: "🎬 filmes", resumo: "📅 resumo da semana" };
+
+async function cmdCanal(env, inter) {
+  const tipo = opcao(inter, "tipo");
+  if (!NOMES_TIPO[tipo]) return responder(env, inter, "Tipo inválido.");
+  const chave = `canal_${tipo}`;
   if (opcao(inter, "desligar") === true) {
-    await env.KV.put("canal_filmes", "");
-    return responder(env, inter, "Pronto! Os filmes do Letterboxd voltam a ser postados no canal padrão.");
+    await env.KV.put(chave, "");
+    const volta = tipo === "musicas" ? (env.DISCORD_WEBHOOK ? "o webhook antigo" : "lugar nenhum até você definir outro canal") : "o canal de músicas";
+    return responder(env, inter, `Pronto! Os posts de ${NOMES_TIPO[tipo]} agora vão para ${volta}.`);
   }
   const canal = inter.channel_id || inter.channel?.id;
   try {
-    await postarNoCanal(env, canal, { content: "🎬 A partir de agora, os filmes do Letterboxd da galera aparecem aqui!" });
-  } catch (e) {
+    await postarNoCanal(env, canal, { content: `✅ A partir de agora, os posts de **${NOMES_TIPO[tipo]}** aparecem aqui!` });
+  } catch {
     return responder(env, inter,
       "Não consegui postar neste canal. 😕 Confira se o bot tem as permissões **Ver canal**, **Enviar mensagens** e **Inserir links** aqui " +
-      "(Editar canal → Permissões → adicione o bot). Depois use `/canalfilmes` de novo.");
+      "(Editar canal → Permissões → adicione o bot). Depois use `/canal` de novo.");
   }
-  await env.KV.put("canal_filmes", canal);
-  return responder(env, inter, `Feito! Os filmes do Letterboxd agora vão para <#${canal}>. As músicas continuam no canal de antes.`);
+  await env.KV.put(chave, canal);
+  const d = await destinos(env);
+  const linha = (t) => `${NOMES_TIPO[t]}: ${d[t] ? `<#${d[t]}>` : env.DISCORD_WEBHOOK ? "webhook antigo" : "*nenhum*"}`;
+  return responder(env, inter, `Feito!\n${["musicas", "filmes", "resumo"].map(linha).join("\n")}`);
 }
 
 async function executar(env, inter) {
@@ -1160,7 +1188,7 @@ async function executar(env, inter) {
   if (cmd === "compararfilmes") return cmdCompararFilmes(env, inter);
   if (cmd === "recomendafilme") return cmdRecomendaFilme(env, inter);
   if (cmd === "filme") return cmdFilme(env, inter);
-  if (cmd === "canalfilmes") return cmdCanalFilmes(env, inter);
+  if (cmd === "canal") return cmdCanal(env, inter);
   if (cmd === "ranking") return cmdRanking(env, inter, seguidos);
   if (cmd === "recomenda") return cmdRecomenda(env, inter, seguidos);
   if (cmd === "comparar") return cmdComparar(env, inter, seguidos);
@@ -1241,7 +1269,11 @@ export default {
       ok(/^[0-9a-f]{64}$/i.test(pk), `DISCORD_PUBLIC_KEY (64 letras/números; recebi ${pk.length} caracteres)`);
       try { await importarChave(pk); ok(true, "Chave pública aceita"); } catch (e) { ok(false, "Chave pública recusada: " + e.message); }
       ok(!!env.DISCORD_BOT_TOKEN, "DISCORD_BOT_TOKEN preenchido");
-      ok(String(env.DISCORD_WEBHOOK || "").startsWith("https://discord.com/api/webhooks/"), "DISCORD_WEBHOOK preenchido");
+      if (env.KV) {
+        const d = await destinos(env);
+        ok(!!d.musicas || !!env.DISCORD_WEBHOOK, d.musicas ? "Canal de músicas definido" : env.DISCORD_WEBHOOK ? "Músicas ainda pelo webhook antigo (use /canal tipo:Músicas)" : "Nenhum canal de músicas (use /canal tipo:Músicas)");
+        if (d.musicas) ok(true, `Filmes: ${d.filmes === d.musicas ? "mesmo canal das músicas" : "canal próprio"} · Resumo: ${d.resumo === d.musicas ? "mesmo canal das músicas" : "canal próprio"}`);
+      }
       try { const f = await feedLetterboxd("letterboxd"); ok(!!f, "Letterboxd acessível"); } catch (e) { ok(false, "Letterboxd: " + e.message); }
       return new Response(linhas.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
