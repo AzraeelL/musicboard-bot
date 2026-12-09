@@ -1,8 +1,6 @@
-name: Reviews do Musicboard
+name: Reviews do Musicboard (desativado - agora roda no Cloudflare)
 
 on:
-  schedule:
-    - cron: "3,13,23,33,43,53 * * * *"   # a cada 10 min, fora dos minutos redondos (o GitHub pode atrasar)
   workflow_dispatch:          # botão "Run workflow" pra rodar na hora
 
 permissions:
