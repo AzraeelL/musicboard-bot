@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "10";
+const VERSAO_COMANDOS = "11";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -82,6 +82,7 @@ const COMANDOS = [
     description: "Amigo secreto de filmes",
     dm_permission: false,
     options: [
+      sub("explicar", "Explica como funciona o amigo secreto de filmes, passo a passo"),
       sub("criar", "Abre as inscrições de um amigo secreto de filmes", [
         { type: 3, name: "tema", description: "Tema dos filmes (ex: terror, anos 90, nacional)", max_length: 100 },
         { type: 3, name: "prazo", description: "Data da revelação, ex: 25/12 (revela sozinho às 20h)", max_length: 10 },
@@ -141,6 +142,23 @@ function normalizar(inter) {
   return { ...inter, data: { ...inter.data, name, options } };
 }
 
+const EXPLICAR_AMIGO = {
+  color: 0xe0245e,
+  title: "🎁 Como funciona o amigo secreto de filmes",
+  description: "Cada pessoa tira alguém e dá um **filme de presente**. Na revelação todo mundo descobre quem tirou quem, " +
+    "e depois eu acompanho no Letterboxd quem assistiu o presente e que nota deu. 🍿",
+  fields: [
+    { name: "1️⃣ Criar", value: "Alguém usa `/amigosecreto criar`. Dá pra escolher um **tema** (ex: terror, anos 90) e um **prazo** (ex: `25/12`). Quem cria já entra e vira o organizador 👑." },
+    { name: "2️⃣ Entrar", value: "Quem quiser participar usa `/amigosecreto entrar`. Mudou de ideia? `/amigosecreto sair` (só antes do sorteio)." },
+    { name: "3️⃣ Sortear", value: "O organizador (ou um admin) usa `/amigosecreto sortear`. Precisa de pelo menos 3 pessoas. Cada um recebe **no privado** quem tirou, junto com o Letterboxd da pessoa pra sacar o gosto dela. Ninguém tira a si mesmo." },
+    { name: "4️⃣ Indicar", value: "Use `/amigosecreto indicar filme:LINK`, com um recado opcional. Só você vê a confirmação. Dá pra trocar até a revelação.\n💡 Cole o **link do Letterboxd** (o botão de compartilhar dá um `boxd.it/...`). Pelo nome eu posso não reconhecer quando a pessoa assistir." },
+    { name: "5️⃣ Acompanhar", value: "`/amigosecreto meu` mostra quem você tirou (só você vê).\n`/amigosecreto participantes` mostra quem já indicou ✅ e quem falta ⏳, sem revelar nada." },
+    { name: "6️⃣ Revelar", value: "O organizador usa `/amigosecreto revelar`, ou eu revelo sozinho às **20h** do dia do prazo. Posto um par por vez, com o pôster e o recado." },
+    { name: "7️⃣ Assistir", value: "Quando alguém registrar no Letterboxd o filme que ganhou, eu aviso no canal com a nota. Quando todo mundo tiver assistido (ou depois de 45 dias), sai o **resultado final** com o 🏆 melhor presente." },
+    { name: "⚠️ Importante", value: "Pra eu perceber quando você assistir, ligue seu Letterboxd com `/filme seguir usuario:SEU_NOME`. O organizador pode cancelar tudo com `/amigosecreto cancelar`." },
+  ],
+};
+
 const AJUDA = {
   color: COR,
   title: "🎵🎬 Como usar o bot",
@@ -163,7 +181,7 @@ const AJUDA = {
     },
     {
       name: "🎁 /amigosecreto",
-      value: "`criar` abre as inscrições (tema e prazo opcionais) · `entrar` · `sortear` · `meu` quem você tirou · " +
+      value: "`explicar` passo a passo completo · `criar` abre as inscrições · `entrar` · `sortear` · `meu` quem você tirou · " +
         "`indicar filme:LINK` seu presente · `participantes` andamento · `revelar`\n" +
         "Depois da revelação, quando alguém registrar no Letterboxd o filme que ganhou, eu aviso com a nota. 🍿",
     },
@@ -1670,6 +1688,9 @@ export default {
     if (inter.type === 2) {
       if (inter.data.name === "ajuda") {
         return json({ type: 4, data: { embeds: [AJUDA], flags: 64 } }); // 64 = só quem pediu vê
+      }
+      if (inter.data.name === "amigosecreto.explicar") {
+        return json({ type: 4, data: { embeds: [EXPLICAR_AMIGO], flags: 64 } });
       }
       ctx.waitUntil(
         executar(env, inter).catch((e) => responder(env, inter, `Deu erro: ${e.message}`))
