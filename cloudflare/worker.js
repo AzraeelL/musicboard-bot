@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "11";
+const VERSAO_COMANDOS = "12";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -74,7 +74,26 @@ const COMANDOS = [
       sub("buscar", "A nota de cada um da galera para um filme", [
         { type: 3, name: "nome", description: "Nome do filme como está no Letterboxd (pode incluir o ano)", required: true },
       ]),
-      sub("recomenda", "Sorteia um filme que a galera amou e você ainda não viu"),
+      sub("recomenda", "Sorteia um filme pra você ver, da galera ou geral, com gênero se quiser", [
+        {
+          type: 3, name: "fonte", description: "De onde vem a recomendação (padrão: galera)",
+          choices: [
+            { name: "👥 Galera (o que os amigos amaram no Letterboxd)", value: "amigos" },
+            { name: "🌍 Geral (filmes mais bem avaliados)", value: "geral" },
+          ],
+        },
+        {
+          type: 3, name: "genero", description: "Gênero do filme",
+          choices: [
+            ["acao", "💥 Ação"], ["aventura", "🗺️ Aventura"], ["animacao", "🎨 Animação"], ["comedia", "😂 Comédia"], ["crime", "🔫 Crime"],
+            ["documentario", "🎥 Documentário"], ["drama", "🎭 Drama"], ["familia", "👨‍👩‍👧 Família"], ["fantasia", "🧙 Fantasia"],
+            ["historia", "📜 História"], ["terror", "👻 Terror"], ["musical", "🎶 Música"], ["misterio", "🔍 Mistério"],
+            ["romance", "💘 Romance"], ["ficcao", "🚀 Ficção científica"], ["suspense", "😰 Suspense"], ["guerra", "🪖 Guerra"],
+            ["faroeste", "🤠 Faroeste"],
+          ].map(([value, name]) => ({ name, value })),
+        },
+        { type: 5, name: "nacional", description: "Só filmes brasileiros" },
+      ]),
     ],
   },
   {
@@ -177,7 +196,7 @@ const AJUDA = {
     {
       name: "🎬 /filme",
       value: "`recentes` últimos filmes · `perfil` resumo de cinema · `comparar membro:@pessoa` compatibilidade · " +
-        "`buscar nome:Parasite` nota de cada um · `recomenda` sorteia um filme · `parar`",
+        "`buscar nome:Parasite` nota de cada um · `recomenda` sorteia um filme (da galera ou geral, com gênero e nacional) · `parar`",
     },
     {
       name: "🎁 /amigosecreto",
@@ -1077,9 +1096,95 @@ async function cmdCompararFilmes(env, inter) {
   });
 }
 
+// ------------------------------------------------------------------ TMDB (gêneros e notas gerais dos filmes)
+
+const TMDB = "https://api.themoviedb.org/3";
+const GENEROS = {
+  acao: [28, "Ação"], aventura: [12, "Aventura"], animacao: [16, "Animação"], comedia: [35, "Comédia"], crime: [80, "Crime"],
+  documentario: [99, "Documentário"], drama: [18, "Drama"], familia: [10751, "Família"], fantasia: [14, "Fantasia"],
+  historia: [36, "História"], terror: [27, "Terror"], musical: [10402, "Música"], misterio: [9648, "Mistério"],
+  romance: [10749, "Romance"], ficcao: [878, "Ficção científica"], suspense: [53, "Suspense"], guerra: [10752, "Guerra"],
+  faroeste: [37, "Faroeste"],
+};
+
+async function tmdb(env, caminho, params = {}) {
+  const token = String(env.TMDB_TOKEN || "").trim();
+  if (!token) throw new Error("SEM_TMDB");
+  const url = new URL(TMDB + caminho);
+  url.searchParams.set("language", "pt-BR");
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const headers = { Accept: "application/json" };
+  // Aceita tanto a "API Key" (curta) quanto o "API Read Access Token" (longo, começa com eyJ).
+  if (token.startsWith("eyJ")) headers.Authorization = `Bearer ${token}`;
+  else url.searchParams.set("api_key", token);
+  const r = await fetch(url, { headers });
+  if (r.status === 401) throw new Error("TMDB_INVALIDO");
+  if (!r.ok) throw new Error(`TMDB respondeu ${r.status}`);
+  return r.json();
+}
+
+const posterTmdb = (p) => (p ? `https://image.tmdb.org/t/p/w342${p}` : null);
+const linkLbTmdb = (id) => `${LB}/tmdb/${id}/`; // o Letterboxd redireciona pro filme certo
+
+function erroTmdb(e) {
+  if (e.message === "SEM_TMDB")
+    return "Pra filtrar por gênero ou recomendar fora da galera, falta configurar a chave do **TMDB** (grátis). Peça pra quem cuida do bot adicionar `TMDB_TOKEN` no Cloudflare.";
+  if (e.message === "TMDB_INVALIDO") return "A chave do TMDB configurada é inválida. Confira o `TMDB_TOKEN` no Cloudflare.";
+  return `Não consegui falar com o TMDB agora (${e.message}).`;
+}
+
+function descricaoFiltro(genero, nacional) {
+  const partes = [];
+  if (genero) partes.push(GENEROS[genero][1].toLowerCase());
+  if (nacional) partes.push("nacional");
+  return partes.length ? ` (${partes.join(", ")})` : "";
+}
+
 async function cmdRecomendaFilme(env, inter) {
   const quem = inter.member?.user?.id || inter.user?.id;
+  const fonte = opcao(inter, "fonte") || "amigos";
+  const genero = GENEROS[opcao(inter, "genero")] ? opcao(inter, "genero") : null;
+  const nacional = opcao(inter, "nacional") === true;
   const contas = await lerLetterboxd(env);
+  const meuUsuario = Object.entries(contas).find(([, c]) => c.discord === quem)?.[0];
+
+  // ---- Geral: filmes bem avaliados no TMDB, com filtros
+  if (fonte === "geral") {
+    const jaVi = new Set();
+    if (meuUsuario) for (const e of (await feedLetterboxd(meuUsuario).catch(() => null))?.itens || []) if (e.tmdb) jaVi.add(String(e.tmdb));
+    let lista = [];
+    try {
+      const base = { sort_by: "vote_average.desc", "vote_count.gte": nacional ? 150 : 1500, include_adult: "false" };
+      if (genero) base.with_genres = GENEROS[genero][0];
+      if (nacional) base.with_origin_country = "BR";
+      const p1 = await tmdb(env, "/discover/movie", { ...base, page: 1 });
+      const paginas = Math.min(p1.total_pages || 1, 10);
+      const pag = 1 + Math.floor(Math.random() * paginas);
+      lista = pag === 1 ? p1.results : (await tmdb(env, "/discover/movie", { ...base, page: pag })).results;
+    } catch (e) {
+      return responder(env, inter, erroTmdb(e));
+    }
+    const opcoes = (lista || []).filter((f) => !jaVi.has(String(f.id)));
+    if (!opcoes.length) return responder(env, inter, `Não achei nenhum filme${descricaoFiltro(genero, nacional)} pra recomendar. Tente outro filtro.`);
+    const f = opcoes[Math.floor(Math.random() * opcoes.length)];
+    const ano = (f.release_date || "").slice(0, 4);
+    const titulo = `${f.title}${f.original_title && f.original_title !== f.title ? ` · ${f.original_title}` : ""}${ano ? ` (${ano})` : ""}`;
+    const embed = {
+      color: COR_LB,
+      author: { name: `🎲 Recomendação${descricaoFiltro(genero, nacional)}` },
+      title: titulo.slice(0, 256),
+      url: linkLbTmdb(f.id),
+      description: `⭐ **${Number(f.vote_average || 0).toFixed(1)}/10** no TMDB · ${Number(f.vote_count || 0).toLocaleString("pt-BR")} votos` +
+        (f.overview ? `\n\n${f.overview.length > 500 ? f.overview.slice(0, 500).trimEnd() + "…" : f.overview}` : "") +
+        `\n\n[Ver no Letterboxd](${linkLbTmdb(f.id)})`,
+      footer: { text: meuUsuario ? "Fora os que estão no seu diário recente · dados do TMDB" : "Dados do TMDB" },
+    };
+    const poster = posterTmdb(f.poster_path);
+    if (poster) embed.thumbnail = { url: poster };
+    return responder(env, inter, { embeds: [embed] });
+  }
+
+  // ---- Galera: filmes que os amigos amaram no Letterboxd
   if (!Object.keys(contas).length) return responder(env, inter, "Ninguém ligou o Letterboxd ainda. Use `/filme seguir usuario:NOME`.");
   const feeds = await feedsDaGalera(env, contas);
   const meu = feeds.find((f) => f.c.discord === quem);
@@ -1096,17 +1201,41 @@ async function cmdRecomendaFilme(env, inter) {
       }
     }
   }
-  if (!candidatos.length) return responder(env, inter, "Não achei nenhum filme que a galera amou recentemente e que você ainda não tenha visto. 🍿");
-  const { e, f } = candidatos[Math.floor(Math.random() * candidatos.length)];
+  candidatos.sort(() => Math.random() - 0.5);
+
+  let escolha = null;
+  let info = null;
+  if (genero || nacional) {
+    // Confere o gênero/país de cada candidato no TMDB (até 10 tentativas).
+    try {
+      for (const c of candidatos.filter((c) => c.e.tmdb).slice(0, 10)) {
+        const d = await tmdb(env, `/movie/${c.e.tmdb}`);
+        const okGenero = !genero || (d.genres || []).some((g) => g.id === GENEROS[genero][0]);
+        const okPais = !nacional || (d.origin_country || []).includes("BR") || (d.production_countries || []).some((p) => p.iso_3166_1 === "BR");
+        if (okGenero && okPais) { escolha = c; info = d; break; }
+      }
+    } catch (e) {
+      return responder(env, inter, erroTmdb(e));
+    }
+  } else {
+    escolha = candidatos[0] || null;
+  }
+  if (!escolha)
+    return responder(env, inter,
+      `Não achei nenhum filme${descricaoFiltro(genero, nacional)} que a galera amou recentemente e que você ainda não tenha visto. 🍿` +
+      `\nTente \`/filme recomenda fonte:Geral\`${genero ? ` com o mesmo gênero` : ""}.`);
+
+  const { e, f } = escolha;
   const embed = {
     color: COR_LB,
-    author: { name: "🎲 Recomendação de filme da galera" },
-    title: nomeFilme(e).slice(0, 256),
+    author: { name: `🎲 Recomendação da galera${descricaoFiltro(genero, nacional)}` },
+    title: (info?.title && info.title !== e.filme ? `${info.title} · ${nomeFilme(e)}` : nomeFilme(e)).slice(0, 256),
     url: paginaFilme(e),
     description: `${quemLb(f.usuario, f.c)} deu **${estrelas(e.nota)}**${e.curtiu ? " ❤️" : ""} ${quando(e.publicado)}.` +
       (e.tipo === "review" ? `\n[Ler a review](${e.link})` : "") + (meu ? "\nE você ainda não registrou esse. Bora ver? 🍿" : ""),
     footer: { text: "Letterboxd" },
   };
+  if (info?.genres?.length) embed.fields = [{ name: "Gêneros", value: info.genres.map((g) => g.name).join(", "), inline: true }];
   if (e.poster) embed.thumbnail = { url: e.poster };
   return responder(env, inter, { embeds: [embed] });
 }
@@ -1638,7 +1767,7 @@ async function executar(env, inter) {
 // ------------------------------------------------------------------ entrada
 
 // As chaves podem estar nas variáveis do Worker OU como entradas dentro do KV.
-const CHAVES = ["DISCORD_APP_ID", "DISCORD_PUBLIC_KEY", "DISCORD_BOT_TOKEN", "DISCORD_WEBHOOK"];
+const CHAVES = ["DISCORD_APP_ID", "DISCORD_PUBLIC_KEY", "DISCORD_BOT_TOKEN", "DISCORD_WEBHOOK", "TMDB_TOKEN"];
 async function comConfig(env) {
   const cfg = Object.create(env);
   for (const k of CHAVES) {
@@ -1671,6 +1800,10 @@ export default {
         const d = await destinos(env);
         ok(!!d.musicas || !!env.DISCORD_WEBHOOK, d.musicas ? "Canal de músicas definido" : env.DISCORD_WEBHOOK ? "Músicas ainda pelo webhook antigo (use /canal)" : "Nenhum canal de músicas (use /canal)");
         if (d.musicas) ok(true, `Filmes: ${d.filmes === d.musicas ? "mesmo canal das músicas" : "canal próprio"} · Resumo: ${d.resumo === d.musicas ? "mesmo canal das músicas" : "canal próprio"}`);
+      }
+      if (!env.TMDB_TOKEN) linhas.push("⚪ TMDB não configurado (opcional: gêneros e recomendação geral)");
+      else {
+        try { await tmdb(env, "/genre/movie/list"); ok(true, "TMDB configurado"); } catch (e) { ok(false, "TMDB: " + (e.message === "TMDB_INVALIDO" ? "chave inválida" : e.message)); }
       }
       try {
         const r = await fetch(`${LB}/reactbot/rss/`, { headers: { "User-Agent": "Mozilla/5.0 (compatible; musicboard-discord-bot)" } });
