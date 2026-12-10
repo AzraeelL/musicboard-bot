@@ -17,63 +17,91 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "9";
+const VERSAO_COMANDOS = "10";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
 const INICIAIS = ["pasocacoms", "azraeelxd", "micaelkjjk35", "k4m41"];
 
-// Tipos de opção do Discord: 3 = texto, 4 = número, 5 = sim/não, 6 = @membro
+// Tipos de opção do Discord: 1 = subcomando, 3 = texto, 4 = número, 5 = sim/não, 6 = @membro, 7 = canal
 const OPT_MEMBRO = { type: 6, name: "membro", description: "Membro do Discord (se não informar, é você)" };
 const OPT_USUARIO = { type: 3, name: "usuario", description: "Ou o nome no Musicboard (musicboard.app/NOME)" };
+const OPT_USUARIO_LB = { type: 3, name: "usuario", description: "Ou o nome no Letterboxd (letterboxd.com/NOME)" };
+const OPT_QTD = { type: 4, name: "quantidade", description: "Quantos mostrar (1 a 15, padrão 10)", min_value: 1, max_value: 15 };
+const sub = (name, description, options = []) => ({ type: 1, name, description, options });
 
 const COMANDOS = [
   {
-    name: "seguir",
-    description: "Liga uma conta do Discord a um perfil do Musicboard e posta as notas no canal",
+    name: "musica",
+    description: "Comandos de música (Musicboard)",
     options: [
-      { type: 3, name: "usuario", description: "Nome no Musicboard (musicboard.app/NOME)", required: true },
-      { type: 6, name: "membro", description: "De quem é esse perfil (se não informar, é você)" },
-      { type: 5, name: "so_reviews", description: "Postar só reviews com texto, sem notas soltas (padrão: não)" },
+      sub("seguir", "Liga sua conta do Discord ao seu Musicboard e posta suas notas no canal", [
+        { type: 3, name: "usuario", description: "Nome no Musicboard (musicboard.app/NOME)", required: true },
+        { type: 6, name: "membro", description: "De quem é esse perfil (se não informar, é você)" },
+        { type: 5, name: "so_reviews", description: "Postar só reviews com texto, sem notas soltas (padrão: não)" },
+      ]),
+      sub("parar", "Para de postar as notas de alguém", [OPT_MEMBRO, OPT_USUARIO]),
+      sub("recentes", "As últimas notas que alguém deu", [OPT_MEMBRO, OPT_USUARIO, OPT_QTD]),
+      sub("ultima", "A nota ou review mais recente de alguém, com capa", [OPT_MEMBRO, OPT_USUARIO]),
+      sub("perfil", "Resumo: total de notas, média e notas por estrela", [OPT_MEMBRO, OPT_USUARIO]),
+      sub("top", "Os álbuns favoritos que a pessoa fixou no perfil", [OPT_MEMBRO, OPT_USUARIO]),
+      sub("queroouvir", "A lista de \"quero ouvir\" de alguém", [OPT_MEMBRO, OPT_USUARIO]),
+      sub("comparar", "Compatibilidade musical entre duas pessoas", [
+        { type: 6, name: "membro", description: "Quem comparar", required: true },
+        { type: 6, name: "outro", description: "Com quem (se não informar, é você)" },
+      ]),
+      sub("buscar", "A nota de cada um da galera para um álbum", [
+        { type: 3, name: "nome", description: "Nome do álbum (pode incluir o artista)", required: true },
+      ]),
+      sub("recomenda", "Sorteia um álbum que a galera amou e você ainda não avaliou"),
     ],
   },
-  { name: "parar", description: "Para de postar as notas de alguém", options: [OPT_MEMBRO, OPT_USUARIO] },
-  { name: "lista", description: "Mostra quem o bot está seguindo" },
-  { name: "ajuda", description: "Explica o que o bot faz e como usar cada comando" },
-  { name: "perfil", description: "Resumo do perfil: total de notas, média e notas por estrela", options: [OPT_MEMBRO, OPT_USUARIO] },
-  { name: "top", description: "Os álbuns favoritos que a pessoa fixou no perfil", options: [OPT_MEMBRO, OPT_USUARIO] },
-  { name: "queroouvir", description: "A lista de \"quero ouvir\" de alguém", options: [OPT_MEMBRO, OPT_USUARIO] },
   {
-    name: "comparar",
-    description: "Compatibilidade musical entre duas pessoas",
+    name: "filme",
+    description: "Comandos de filme (Letterboxd)",
     options: [
-      { type: 6, name: "membro", description: "Quem comparar", required: true },
-      { type: 6, name: "outro", description: "Com quem (se não informar, é você)" },
+      sub("seguir", "Liga sua conta do Discord ao seu Letterboxd e posta seus filmes no canal", [
+        { type: 3, name: "usuario", description: "Nome no Letterboxd (letterboxd.com/NOME)", required: true },
+        { type: 6, name: "membro", description: "De quem é esse perfil (se não informar, é você)" },
+      ]),
+      sub("parar", "Para de postar os filmes de alguém", [OPT_MEMBRO, OPT_USUARIO_LB]),
+      sub("recentes", "Os últimos filmes que alguém registrou", [OPT_MEMBRO, OPT_USUARIO_LB, OPT_QTD]),
+      sub("perfil", "Resumo de cinema: média, notas por estrela, década favorita", [OPT_MEMBRO, OPT_USUARIO_LB]),
+      sub("comparar", "Compatibilidade de cinema entre duas pessoas", [
+        { type: 6, name: "membro", description: "Quem comparar", required: true },
+        { type: 6, name: "outro", description: "Com quem (se não informar, é você)" },
+      ]),
+      sub("buscar", "A nota de cada um da galera para um filme", [
+        { type: 3, name: "nome", description: "Nome do filme como está no Letterboxd (pode incluir o ano)", required: true },
+      ]),
+      sub("recomenda", "Sorteia um filme que a galera amou e você ainda não viu"),
+    ],
+  },
+  {
+    name: "amigosecreto",
+    description: "Amigo secreto de filmes",
+    dm_permission: false,
+    options: [
+      sub("criar", "Abre as inscrições de um amigo secreto de filmes", [
+        { type: 3, name: "tema", description: "Tema dos filmes (ex: terror, anos 90, nacional)", max_length: 100 },
+        { type: 3, name: "prazo", description: "Data da revelação, ex: 25/12 (revela sozinho às 20h)", max_length: 10 },
+      ]),
+      sub("entrar", "Entra no amigo secreto"),
+      sub("sair", "Sai do amigo secreto (só antes do sorteio)"),
+      sub("participantes", "Quem está participando e como está o andamento"),
+      sub("sortear", "Sorteia quem tirou quem e avisa cada um no privado"),
+      sub("meu", "Mostra quem você tirou (só você vê)"),
+      sub("indicar", "Indica o filme pro seu amigo secreto (só você vê a confirmação)", [
+        { type: 3, name: "filme", description: "Link do Letterboxd (melhor) ou nome do filme", required: true, max_length: 200 },
+        { type: 3, name: "mensagem", description: "Um recado pro seu amigo secreto (aparece na revelação)", max_length: 300 },
+      ]),
+      sub("revelar", "Revela todos os pares e os filmes"),
+      sub("cancelar", "Cancela o amigo secreto atual"),
     ],
   },
   { name: "ranking", description: "Ranking da galera nos últimos 7 dias (músicas e filmes)" },
-  {
-    name: "letterboxd",
-    description: "Liga uma conta do Discord a um perfil do Letterboxd e posta os filmes no canal",
-    options: [
-      { type: 3, name: "usuario", description: "Nome no Letterboxd (letterboxd.com/NOME)" },
-      { type: 6, name: "membro", description: "De quem é esse perfil (se não informar, é você)" },
-      { type: 5, name: "parar", description: "Parar de postar os filmes dessa pessoa" },
-    ],
-  },
-  { name: "perfilfilmes", description: "Resumo de cinema de alguém: média, notas por estrela, década favorita", options: [
-      { type: 6, name: "membro", description: "Membro do Discord (se não informar, é você)" },
-      { type: 3, name: "usuario", description: "Ou o nome no Letterboxd" },
-    ] },
-  {
-    name: "compararfilmes",
-    description: "Compatibilidade de cinema entre duas pessoas",
-    options: [
-      { type: 6, name: "membro", description: "Quem comparar", required: true },
-      { type: 6, name: "outro", description: "Com quem (se não informar, é você)" },
-    ],
-  },
-  { name: "recomendafilme", description: "Sorteia um filme que a galera amou e você ainda não viu" },
+  { name: "lista", description: "Mostra quem o bot está seguindo no Musicboard e no Letterboxd" },
+  { name: "ajuda", description: "Explica o que o bot faz e como usar cada comando" },
   {
     name: "canal",
     description: "Escolhe em qual canal o bot posta músicas, filmes ou o resumo da semana",
@@ -81,77 +109,69 @@ const COMANDOS = [
     dm_permission: false,
     options: [
       {
-        type: 3, name: "tipo", description: "O que vai ser postado neste canal", required: true,
+        type: 3, name: "tipo", description: "O que vai ser postado", required: true,
         choices: [
           { name: "🎵 Músicas (Musicboard)", value: "musicas" },
           { name: "🎬 Filmes (Letterboxd)", value: "filmes" },
           { name: "📅 Resumo da semana", value: "resumo" },
         ],
       },
-      { type: 7, name: "canal", description: "Em qual canal postar", required: true, channel_types: [0, 5] }, // texto e anúncios
-    ],
-  },
-  {
-    name: "filme",
-    description: "Mostra a nota de cada um da galera para um filme",
-    options: [{ type: 3, name: "nome", description: "Nome do filme (pode incluir o ano)", required: true }],
-  },
-  {
-    name: "filmes",
-    description: "Mostra os últimos filmes que alguém registrou no Letterboxd",
-    options: [
-      { type: 6, name: "membro", description: "Membro do Discord (se não informar, é você)" },
-      { type: 3, name: "usuario", description: "Ou o nome no Letterboxd" },
-      { type: 4, name: "quantidade", description: "Quantos mostrar (1 a 15, padrão 10)", min_value: 1, max_value: 15 },
-    ],
-  },
-  { name: "recomenda", description: "Sorteia um álbum que a galera amou e você ainda não avaliou" },
-  {
-    name: "album",
-    description: "Mostra a nota de cada um da galera para um álbum",
-    options: [{ type: 3, name: "nome", description: "Nome do álbum (pode incluir o artista)", required: true }],
-  },
-  { name: "ultima", description: "Mostra a nota/review mais recente de alguém", options: [OPT_MEMBRO, OPT_USUARIO] },
-  {
-    name: "musicas",
-    description: "Mostra as últimas notas que alguém deu no Musicboard",
-    options: [
-      OPT_MEMBRO,
-      OPT_USUARIO,
-      { type: 4, name: "quantidade", description: "Quantas mostrar (1 a 15, padrão 10)", min_value: 1, max_value: 15 },
+      { type: 7, name: "canal", description: "Em qual canal postar", required: true, channel_types: [0, 5] },
     ],
   },
 ];
 
+// Subcomandos → nome interno usado pelos handlers.
+const ROTAS = {
+  "musica.seguir": "seguir", "musica.parar": "parar", "musica.recentes": "musicas", "musica.ultima": "ultima",
+  "musica.perfil": "perfil", "musica.top": "top", "musica.queroouvir": "queroouvir", "musica.comparar": "comparar",
+  "musica.buscar": "album", "musica.recomenda": "recomenda",
+  "filme.seguir": "letterboxd", "filme.parar": "letterboxd", "filme.recentes": "filmes", "filme.perfil": "perfilfilmes",
+  "filme.comparar": "compararfilmes", "filme.buscar": "filme", "filme.recomenda": "recomendafilme",
+};
+
+// Transforma "/musica perfil membro:@x" em { name: "perfil", options: [membro] } para os handlers.
+function normalizar(inter) {
+  const sc = inter.data.options?.[0];
+  if (!sc || sc.type !== 1) return inter;
+  const rota = `${inter.data.name}.${sc.name}`;
+  const options = [...(sc.options || [])];
+  if (rota === "filme.parar") options.push({ name: "parar", value: true });
+  const name = ROTAS[rota] || rota; // amigo secreto fica como "amigosecreto.xxx"
+  return { ...inter, data: { ...inter.data, name, options } };
+}
+
 const AJUDA = {
   color: COR,
-  title: "🎵 Como usar o bot do Musicboard",
+  title: "🎵🎬 Como usar o bot",
   description:
-    "Eu acompanho os perfis do **Musicboard** e do **Letterboxd** da galera e posto aqui no canal toda nota, review ou filme novo, " +
-    "com capa, estrelas e o texto da review. Confiro a cada ~5 minutos.\n\n" +
-    "Nos comandos, `membro` é um **@ do Discord** e `usuario` é o **nome no Musicboard** " +
-    "(o que aparece em musicboard.app/**NOME**). Se não informar nenhum dos dois, o comando usa **você**.",
+    "Eu acompanho o **Musicboard** e o **Letterboxd** da galera e posto no canal toda nota, review ou filme novo " +
+    "(confiro a cada ~5 minutos).\n\n" +
+    "Nos comandos, `membro` é um **@ do Discord** e `usuario` é o **nome no site**. Se não informar nenhum dos dois, o comando usa **você**.",
   fields: [
+    { name: "🚀 Primeiro passo", value: "`/musica seguir usuario:SEU_NOME` → liga seu Musicboard\n`/filme seguir usuario:SEU_NOME` → liga seu Letterboxd" },
     {
-      name: "🚀 Primeiro passo",
-      value: "`/seguir usuario:SEU_NOME`\nLiga sua conta do Discord ao seu perfil do Musicboard e começa a postar suas notas novas.\n" +
-        "Pra ligar outra pessoa: `/seguir usuario:NOME membro:@pessoa`\nSó quer reviews com texto? Use `so_reviews:True`.",
+      name: "🎵 /musica",
+      value: "`recentes` últimas notas · `ultima` a mais recente com capa · `perfil` resumo · `top` álbuns favoritos · " +
+        "`queroouvir` lista de quero ouvir · `comparar membro:@pessoa` compatibilidade · `buscar nome:Violeta` nota de cada um · " +
+        "`recomenda` sorteia um álbum · `parar`",
     },
-    { name: "🎧 /musicas", value: "Mostra as últimas notas de alguém.\nEx: `/musicas membro:@pessoa quantidade:5`" },
-    { name: "⭐ /ultima", value: "Mostra a nota ou review mais recente, com capa.\nEx: `/ultima membro:@pessoa`" },
-    { name: "📋 /lista", value: "Mostra quem estou seguindo e de quem é cada perfil." },
-    { name: "👤 /perfil · /top · /queroouvir", value: "Resumo com notas por estrela, álbuns favoritos e lista de quero ouvir.\nEx: `/perfil membro:@pessoa`" },
-    { name: "💞 /comparar", value: "Compatibilidade musical entre duas pessoas, com a maior treta.\nEx: `/comparar membro:@pessoa`" },
-    { name: "🏆 /ranking", value: "Quem mais avaliou nos últimos 7 dias, o mais generoso e o mais exigente." },
-    { name: "💿 /album", value: "A nota de cada um da galera para um álbum.\nEx: `/album nome:Violeta Terno Rei`" },
-    { name: "🎲 /recomenda", value: "Sorteia um álbum que a galera amou e você ainda não ouviu." },
-    { name: "🛑 /parar", value: "Para de postar as notas de alguém.\nEx: `/parar` (você) ou `/parar membro:@pessoa`" },
-    { name: "🎬 Letterboxd", value: "`/letterboxd usuario:SEU_NOME` liga seu Letterboxd e posta cada filme que você registrar. Pra parar: `/letterboxd parar:True`." },
-    { name: "⚙️ Admins", value: "`/canal`: escolha o tipo (Músicas, Filmes ou Resumo) e depois o canal. Filmes e resumo vão pro canal das músicas se não tiverem um próprio." },
-    { name: "🍿 Dinâmicas de filme", value: "`/filmes` últimos filmes · `/perfilfilmes` resumo de cinema · `/compararfilmes membro:@pessoa` compatibilidade · `/filme nome:Parasita` nota de cada um · `/recomendafilme` sorteia um filme que a galera amou" },
-    { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana no canal." },
+    {
+      name: "🎬 /filme",
+      value: "`recentes` últimos filmes · `perfil` resumo de cinema · `comparar membro:@pessoa` compatibilidade · " +
+        "`buscar nome:Parasite` nota de cada um · `recomenda` sorteia um filme · `parar`",
+    },
+    {
+      name: "🎁 /amigosecreto",
+      value: "`criar` abre as inscrições (tema e prazo opcionais) · `entrar` · `sortear` · `meu` quem você tirou · " +
+        "`indicar filme:LINK` seu presente · `participantes` andamento · `revelar`\n" +
+        "Depois da revelação, quando alguém registrar no Letterboxd o filme que ganhou, eu aviso com a nota. 🍿",
+    },
+    { name: "🏆 /ranking · 📋 /lista", value: "Ranking da semana (músicas e filmes) e quem está sendo seguido." },
+    { name: "⚙️ Admins", value: "`/canal`: escolha o tipo (Músicas, Filmes ou Resumo) e o canal. Filmes e resumo vão pro canal das músicas se não tiverem um próprio." },
+    { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana." },
   ],
-  footer: { text: "📝 nas listas = a nota tem review escrita · ★ = 1 estrela, ½ = meia" },
+  footer: { text: "📝 = tem review escrita · ❤️ = curtiu · 🔁 = rewatch · ½ = meia estrela" },
 };
 
 // ------------------------------------------------------------------ Musicboard
@@ -400,8 +420,8 @@ async function resolverAlvo(inter, seguidos) {
   if (achado) return { nome: achado[0], discord: id };
   return {
     erro: membro
-      ? `<@${id}> ainda não ligou a conta do Musicboard. Peça pra usar \`/seguir usuario:NOME\`.`
-      : "Você ainda não ligou sua conta do Musicboard. Use `/seguir usuario:SEU_NOME` (o nome de musicboard.app/NOME).",
+      ? `<@${id}> ainda não ligou a conta do Musicboard. Peça pra usar \`/musica seguir usuario:NOME\`.`
+      : "Você ainda não ligou sua conta do Musicboard. Use `/musica seguir usuario:SEU_NOME` (o nome de musicboard.app/NOME).",
   };
 }
 
@@ -555,7 +575,7 @@ async function cmdComparar(env, inter, seguidos) {
   if (ids[0] === ids[1]) return responder(env, inter, "Escolha duas pessoas diferentes. 😅");
   const pessoas = ids.map((id) => Object.entries(seguidos).find(([, c]) => c.discord === id));
   const falta = ids.find((id, i) => !pessoas[i]);
-  if (falta) return responder(env, inter, `<@${falta}> ainda não ligou a conta do Musicboard. Use \`/seguir usuario:NOME\`.`);
+  if (falta) return responder(env, inter, `<@${falta}> ainda não ligou a conta do Musicboard. Use \`/musica seguir usuario:NOME\`.`);
 
   const LIM = 150;
   const [na, nb] = await Promise.all(pessoas.map(([, c]) => notasDe(c.uid, LIM)));
@@ -835,8 +855,8 @@ function resolverLetterboxd(inter, contas) {
   if (achado) return { usuario: achado[0], conta: achado[1] };
   return {
     erro: membro
-      ? `<@${id}> ainda não ligou o Letterboxd. Peça pra usar \`/letterboxd usuario:NOME\`.`
-      : "Você ainda não ligou seu Letterboxd. Use `/letterboxd usuario:SEU_NOME` (o nome de letterboxd.com/NOME).",
+      ? `<@${id}> ainda não ligou o Letterboxd. Peça pra usar \`/filme seguir usuario:NOME\`.`
+      : "Você ainda não ligou seu Letterboxd. Use `/filme seguir usuario:SEU_NOME` (o nome de letterboxd.com/NOME).",
   };
 }
 
@@ -853,7 +873,7 @@ async function cmdLetterboxd(env, inter) {
     return responder(env, inter, `Parei de postar os filmes de **${alvo}**.`);
   }
 
-  if (!usuario) return responder(env, inter, "Informe o nome no Letterboxd: `/letterboxd usuario:NOME` (o que aparece em letterboxd.com/NOME).");
+  if (!usuario) return responder(env, inter, "Informe o nome no Letterboxd: `/filme seguir usuario:NOME` (o que aparece em letterboxd.com/NOME).");
   const dono = opcao(inter, "membro") || quem;
   let feed;
   try {
@@ -1003,7 +1023,7 @@ async function cmdCompararFilmes(env, inter) {
   if (ids[0] === ids[1]) return responder(env, inter, "Escolha duas pessoas diferentes. 😅");
   const pessoas = ids.map((id) => Object.entries(contas).find(([, c]) => c.discord === id));
   const falta = ids.find((id, i) => !pessoas[i]);
-  if (falta) return responder(env, inter, `<@${falta}> ainda não ligou o Letterboxd. Use \`/letterboxd usuario:NOME\`.`);
+  if (falta) return responder(env, inter, `<@${falta}> ainda não ligou o Letterboxd. Use \`/filme seguir usuario:NOME\`.`);
 
   const [fa, fb] = await Promise.all(pessoas.map(([u]) => feedLetterboxd(u).catch(() => null)));
   if (!fa || !fb) return responder(env, inter, "Não consegui acessar o Letterboxd agora. Tente de novo daqui a pouco.");
@@ -1042,7 +1062,7 @@ async function cmdCompararFilmes(env, inter) {
 async function cmdRecomendaFilme(env, inter) {
   const quem = inter.member?.user?.id || inter.user?.id;
   const contas = await lerLetterboxd(env);
-  if (!Object.keys(contas).length) return responder(env, inter, "Ninguém ligou o Letterboxd ainda. Use `/letterboxd usuario:NOME`.");
+  if (!Object.keys(contas).length) return responder(env, inter, "Ninguém ligou o Letterboxd ainda. Use `/filme seguir usuario:NOME`.");
   const feeds = await feedsDaGalera(env, contas);
   const meu = feeds.find((f) => f.c.discord === quem);
   const jaVi = new Set((meu?.itens || []).map(chaveFilme));
@@ -1078,7 +1098,7 @@ async function cmdFilme(env, inter) {
   const sem = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   const palavras = sem(busca).split(/\s+/).filter(Boolean);
   const contas = await lerLetterboxd(env);
-  if (!Object.keys(contas).length) return responder(env, inter, "Ninguém ligou o Letterboxd ainda. Use `/letterboxd usuario:NOME`.");
+  if (!Object.keys(contas).length) return responder(env, inter, "Ninguém ligou o Letterboxd ainda. Use `/filme seguir usuario:NOME`.");
   const feeds = await feedsDaGalera(env, contas);
 
   // Agrupa por filme todas as entradas que batem com a busca.
@@ -1133,8 +1153,374 @@ async function cmdCanal(env, inter) {
   return responder(env, inter, `Feito! Configuração atual:\n${["musicas", "filmes", "resumo"].map(linha).join("\n")}`);
 }
 
+// ------------------------------------------------------------------ Amigo secreto de filmes
+
+const COR_AMIGO = 0xe0245e;
+const MAX_PARTICIPANTES = 20; // limite de requisições por execução do plano grátis
+const DIAS_ACOMPANHAR = 45;
+const idDe = (inter) => inter.member?.user?.id || inter.user?.id;
+const chaveAmigo = (guild) => `amigo:${guild}`;
+const lerAmigo = (env, guild) => env.KV.get(chaveAmigo(guild), "json");
+const salvarAmigo = (env, a) => env.KV.put(chaveAmigo(a.guild), JSON.stringify(a));
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+const semAcento = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+
+function ehAdmin(inter) {
+  try {
+    return (BigInt(inter.member?.permissions || "0") & 0x18n) !== 0n; // Administrador ou Gerenciar canais
+  } catch {
+    return false;
+  }
+}
+
+// Lista de servidores com amigo secreto em andamento (o agendamento passa por eles).
+async function indexarAmigo(env, guild, ativo) {
+  const lista = new Set((await env.KV.get("amigos", "json")) || []);
+  if (ativo) lista.add(guild);
+  else lista.delete(guild);
+  await env.KV.put("amigos", JSON.stringify([...lista]));
+}
+
+// "25/12" ou "25/12/2026" → 20h de Brasília (23h UTC) desse dia.
+function lerPrazo(txt) {
+  const m = String(txt || "").trim().match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+  if (!m) return null;
+  const [, d, mes, ano] = m;
+  const agora = new Date();
+  const y = ano ? (Number(ano) < 100 ? 2000 + Number(ano) : Number(ano)) : agora.getUTCFullYear();
+  let dt = new Date(Date.UTC(y, Number(mes) - 1, Number(d), 23, 0));
+  if (dt.getUTCMonth() !== Number(mes) - 1) return null;
+  if (!ano && dt < agora) dt = new Date(Date.UTC(y + 1, Number(mes) - 1, Number(d), 23, 0));
+  return dt < agora ? null : dt.toISOString();
+}
+const dataBR = (iso) => {
+  const d = new Date(new Date(iso).getTime() - 3 * 3600e3);
+  return `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+};
+
+function decodificar(t) {
+  return String(t || "")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&quot;/g, '"').replace(/&#039;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+// Aceita link do Letterboxd (letterboxd.com/film/x/, letterboxd.com/usuario/film/x/, boxd.it/xxxx) ou só o nome.
+async function identificarFilme(texto) {
+  const t = String(texto || "").trim();
+  const m = t.match(/https?:\/\/(?:www\.)?(?:letterboxd\.com\/(?:[^/\s]+\/)?film\/([a-z0-9-]+)|boxd\.it\/[A-Za-z0-9]+)/i);
+  if (!m) return { nome: t, slug: null, link: null, poster: null };
+  let slug = m[1] ? m[1].toLowerCase() : null;
+  let nome = null;
+  let poster = null;
+  try {
+    const r = await fetch(m[1] ? `${LB}/film/${slug}/` : m[0], {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; musicboard-discord-bot)" },
+      redirect: "follow",
+    });
+    const final = String(r.url || "").match(/letterboxd\.com\/(?:[^/]+\/)?film\/([a-z0-9-]+)/i);
+    if (final) slug = final[1].toLowerCase();
+    if (r.ok) {
+      const html = (await r.text()).slice(0, 80000);
+      nome = decodificar((html.match(/<meta property="og:title" content="([^"]+)"/) || [])[1]) || null;
+      poster = (html.match(/<meta property="og:image" content="([^"]+)"/) || [])[1] || null;
+    }
+  } catch {}
+  if (!slug) return { nome: t, slug: null, link: null, poster: null };
+  const bonito = slug.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return { nome: nome || bonito, slug, link: `${LB}/film/${slug}/`, poster };
+}
+
+const slugDoRegistro = (e) => (String(e.link || "").match(/\/film\/([a-z0-9-]+)\//i) || [])[1]?.toLowerCase();
+
+function bateComIndicacao(e, ind) {
+  if (ind.slug) return slugDoRegistro(e) === ind.slug;
+  const alvo = semAcento(ind.nome).replace(/\b(19|20)\d{2}\b/g, "").trim();
+  const titulo = semAcento(e.filme);
+  return !!alvo && (titulo === alvo || (alvo.length >= 4 && (titulo.includes(alvo) || alvo.includes(titulo))));
+}
+
+async function mandarDM(env, usuarioId, payload) {
+  const r = await fetch("https://discord.com/api/v10/users/@me/channels", {
+    method: "POST",
+    headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ recipient_id: usuarioId }),
+  });
+  if (!r.ok) throw new Error(`DM ${r.status}`);
+  await postarNoCanal(env, (await r.json()).id, payload);
+}
+
+const linkLetterboxdDe = (contas, discordId) => {
+  const achado = Object.entries(contas).find(([, c]) => c.discord === discordId);
+  return achado ? `${LB}/${achado[0]}/` : null;
+};
+
+function embedAberto(a) {
+  return {
+    color: COR_AMIGO,
+    title: "🎁 Amigo secreto de filmes!",
+    description:
+      (a.tema ? `**Tema:** ${a.tema}\n` : "") +
+      (a.prazo ? `**Revelação:** ${dataBR(a.prazo)} às 20h\n` : "") +
+      `\nUse **\`/amigosecreto entrar\`** pra participar!\n` +
+      `Depois do sorteio, cada um recebe no privado quem tirou e indica um filme com \`/amigosecreto indicar\`.`,
+    footer: { text: `Organizado por quem criou · ${a.participantes.length} participante(s)` },
+  };
+}
+
+async function revelarAmigo(env, a) {
+  a.status = "revelado";
+  a.reveladoEm = new Date().toISOString();
+  await salvarAmigo(env, a);
+  await postarNoCanal(env, a.canal, {
+    embeds: [{ color: COR_AMIGO, title: "🎁 Hora da revelação do amigo secreto!", description: a.tema ? `Tema: **${a.tema}**` : "Vamos ver quem tirou quem... 👀" }],
+  });
+  for (const doador of Object.keys(a.pares)) {
+    await esperar(800);
+    const ind = a.indicacoes[doador];
+    const embed = {
+      color: COR_AMIGO,
+      description: `<@${doador}> tirou <@${a.pares[doador]}>\n\n` +
+        (ind
+          ? `🎬 **${ind.link ? `[${ind.nome}](${ind.link})` : ind.nome}**` + (ind.mensagem ? `\n💬 *"${ind.mensagem}"*` : "")
+          : "😶 ...e não indicou nenhum filme!"),
+    };
+    if (ind?.poster) embed.thumbnail = { url: ind.poster };
+    await postarNoCanal(env, a.canal, { embeds: [embed], allowed_mentions: { parse: [] } });
+  }
+  await postarNoCanal(env, a.canal, {
+    content: "🍿 Agora é assistir! Quando alguém registrar no Letterboxd o filme que ganhou, eu aviso aqui com a nota.",
+  });
+}
+
+function embedResultado(a, final) {
+  const linhas = Object.keys(a.pares).map((doador) => {
+    const ind = a.indicacoes[doador];
+    const v = a.assistidos[doador];
+    const filme = ind ? (ind.link ? `[${ind.nome}](${ind.link})` : ind.nome) : "*nada*";
+    const status = v ? `${v.nota ? estrelasCurtas(v.nota) : "sem nota"}${v.curtiu ? " ❤️" : ""}` : ind ? "⏳ ainda não viu" : "";
+    return { doador, nota: v?.nota || 0, curtiu: !!v?.curtiu, txt: `<@${doador}> → <@${a.pares[doador]}>: ${filme} · ${status}` };
+  });
+  const vistos = linhas.filter((l) => a.assistidos[l.doador]).sort((x, y) => y.nota - x.nota || y.curtiu - x.curtiu);
+  const fields = [];
+  if (vistos.length && vistos[0].nota)
+    fields.push({ name: "🏆 Melhor presente", value: `<@${vistos[0].doador}> acertou em cheio com ${a.indicacoes[vistos[0].doador].nome} (${estrelasCurtas(vistos[0].nota)})` });
+  return {
+    color: COR_AMIGO,
+    title: final ? "🏁 Resultado final do amigo secreto" : "🎁 Amigo secreto — andamento",
+    description: linhas.map((l) => l.txt).join("\n").slice(0, 4000),
+    fields,
+  };
+}
+
+async function cmdAmigo(env, inter, acao) {
+  const guild = inter.guild_id;
+  if (!guild) return responder(env, inter, "O amigo secreto só funciona dentro de um servidor.");
+  const eu = idDe(inter);
+  const a = await lerAmigo(env, guild);
+  const ativo = !!a && ["inscricoes", "sorteado"].includes(a.status);
+  const pode = a && (a.criador === eu || ehAdmin(inter));
+
+  if (acao === "criar") {
+    if (ativo) return responder(env, inter, `Já tem um amigo secreto em andamento (${a.status === "inscricoes" ? "inscrições abertas" : "já sorteado"}). Termine ou use \`/amigosecreto cancelar\`.`);
+    const prazoTxt = opcao(inter, "prazo");
+    const prazo = prazoTxt ? lerPrazo(prazoTxt) : null;
+    if (prazoTxt && !prazo) return responder(env, inter, "Não entendi o prazo. Use o formato **dia/mês**, tipo `25/12`, e uma data que ainda não passou.");
+    const novo = {
+      guild, criador: eu, canal: inter.channel_id, tema: (opcao(inter, "tema") || "").trim() || null, prazo,
+      status: "inscricoes", participantes: [eu], pares: {}, indicacoes: {}, assistidos: {}, criadoEm: new Date().toISOString(),
+    };
+    await salvarAmigo(env, novo);
+    await indexarAmigo(env, guild, true);
+    return responder(env, inter, { content: `<@${eu}> abriu um amigo secreto de filmes e já está dentro!`, embeds: [embedAberto(novo)] });
+  }
+
+  if (!a || (!ativo && !["participantes", "meu"].includes(acao)))
+    return responder(env, inter, "Não tem nenhum amigo secreto em andamento. Crie um com `/amigosecreto criar`.");
+
+  if (acao === "entrar") {
+    if (a.status !== "inscricoes") return responder(env, inter, "As inscrições já fecharam: o sorteio já foi feito. 😕");
+    if (a.participantes.includes(eu)) return responder(env, inter, "Você já está participando! 🎁");
+    if (a.participantes.length >= MAX_PARTICIPANTES) return responder(env, inter, `Chegou no limite de ${MAX_PARTICIPANTES} participantes.`);
+    a.participantes.push(eu);
+    await salvarAmigo(env, a);
+    return responder(env, inter, `🎁 <@${eu}> entrou no amigo secreto! Agora são **${a.participantes.length}** participantes.`);
+  }
+
+  if (acao === "sair") {
+    if (a.status !== "inscricoes") return responder(env, inter, "Não dá pra sair depois do sorteio. Fale com quem organizou.");
+    if (!a.participantes.includes(eu)) return responder(env, inter, "Você não está participando.");
+    a.participantes = a.participantes.filter((p) => p !== eu);
+    await salvarAmigo(env, a);
+    return responder(env, inter, `<@${eu}> saiu do amigo secreto. Ficaram **${a.participantes.length}** participantes.`);
+  }
+
+  if (acao === "participantes") {
+    if (!ativo) return responder(env, inter, { embeds: [embedResultado(a, a.status === "encerrado")] });
+    const linhas = a.participantes.map((p) =>
+      `• <@${p}>` + (a.status === "sorteado" ? (a.indicacoes[p] ? " ✅ já indicou" : " ⏳ falta indicar") : "") + (p === a.criador ? " 👑" : "")
+    );
+    return responder(env, inter, {
+      embeds: [{
+        color: COR_AMIGO,
+        title: `🎁 Amigo secreto — ${a.status === "inscricoes" ? "inscrições abertas" : "sorteado"}`,
+        description: (a.tema ? `**Tema:** ${a.tema}\n` : "") + (a.prazo ? `**Revelação:** ${dataBR(a.prazo)} às 20h\n` : "") +
+          `\n**${a.participantes.length} participantes:**\n${linhas.join("\n")}`,
+        footer: { text: "👑 = quem organizou" },
+      }],
+    });
+  }
+
+  if (acao === "meu") {
+    if (a.status === "inscricoes") return responder(env, inter, "O sorteio ainda não foi feito. ⏳");
+    if (!a.pares[eu]) return responder(env, inter, "Você não está participando desse amigo secreto.");
+    const alvo = a.pares[eu];
+    const lb = linkLetterboxdDe(await lerLetterboxd(env), alvo);
+    const ind = a.indicacoes[eu];
+    return responder(env, inter,
+      `🤫 Você tirou **<@${alvo}>**!` + (a.tema ? `\nTema: **${a.tema}**` : "") +
+      (lb ? `\nDá uma olhada no gosto dela: ${lb}` : "") +
+      (ind ? `\n\nSua indicação: **${ind.nome}**${ind.mensagem ? ` — *"${ind.mensagem}"*` : ""}` : "\n\nIndique com `/amigosecreto indicar filme:LINK_DO_LETTERBOXD`.") +
+      (a.prazo && a.status === "sorteado" ? `\nRevelação: ${dataBR(a.prazo)} às 20h.` : ""));
+  }
+
+  if (acao === "indicar") {
+    if (a.status !== "sorteado") return responder(env, inter, "Ainda não dá pra indicar: o sorteio não foi feito. ⏳");
+    if (!a.pares[eu]) return responder(env, inter, "Você não está participando desse amigo secreto.");
+    const filme = await identificarFilme(opcao(inter, "filme"));
+    if (!filme.nome) return responder(env, inter, "Me diga qual filme. 🙂");
+    const mensagem = (opcao(inter, "mensagem") || "").trim() || null;
+    a.indicacoes[eu] = { ...filme, mensagem, em: new Date().toISOString() };
+    await salvarAmigo(env, a);
+    const faltam = a.participantes.filter((p) => !a.indicacoes[p]).length;
+    if (!faltam) {
+      await postarNoCanal(env, a.canal, {
+        content: `🎉 Todo mundo já indicou seu filme no amigo secreto!` + (a.prazo ? ` A revelação é dia ${dataBR(a.prazo)} às 20h.` : ` <@${a.criador}>, já pode revelar com \`/amigosecreto revelar\`.`),
+        allowed_mentions: { users: [a.criador] },
+      }).catch(() => {});
+    }
+    return responder(env, inter,
+      `🎁 Anotado! Você indicou **${filme.link ? `[${filme.nome}](${filme.link})` : filme.nome}** pra <@${a.pares[eu]}>.` +
+      (mensagem ? `\n💬 *"${mensagem}"*` : "") +
+      `\nPode trocar usando o comando de novo até a revelação.` +
+      (filme.slug ? "" : "\n\n💡 Dica: cole o **link do filme no Letterboxd** pra eu reconhecer certinho quando a pessoa assistir."));
+  }
+
+  // Daqui pra baixo, só quem organizou ou admins.
+  if (!pode) return responder(env, inter, "Só quem criou o amigo secreto ou um admin pode fazer isso.");
+
+  if (acao === "sortear") {
+    if (a.status !== "inscricoes") return responder(env, inter, "O sorteio já foi feito.");
+    if (a.participantes.length < 3) return responder(env, inter, `Precisa de pelo menos 3 participantes (tem ${a.participantes.length}).`);
+    // Embaralha e forma uma roda: cada um tira o próximo, ninguém tira a si mesmo.
+    const roda = [...a.participantes];
+    for (let i = roda.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [roda[i], roda[j]] = [roda[j], roda[i]];
+    }
+    a.pares = Object.fromEntries(roda.map((p, i) => [p, roda[(i + 1) % roda.length]]));
+    a.status = "sorteado";
+    a.sorteadoEm = new Date().toISOString();
+    await salvarAmigo(env, a);
+
+    const contas = await lerLetterboxd(env);
+    const semDM = [];
+    for (const [doador, alvo] of Object.entries(a.pares)) {
+      const lb = linkLetterboxdDe(contas, alvo);
+      try {
+        await mandarDM(env, doador, {
+          embeds: [{
+            color: COR_AMIGO,
+            title: "🤫 Amigo secreto de filmes",
+            description: `Você tirou **<@${alvo}>**!` + (a.tema ? `\n\n**Tema:** ${a.tema}` : "") +
+              (lb ? `\n\nDá uma olhada no Letterboxd pra sacar o gosto: ${lb}` : "") +
+              `\n\nNo servidor, indique o filme com **\`/amigosecreto indicar\`** (de preferência colando o link do Letterboxd).` +
+              (a.prazo ? `\nRevelação: **${dataBR(a.prazo)} às 20h**.` : ""),
+          }],
+        });
+      } catch {
+        semDM.push(doador);
+      }
+    }
+    return responder(env, inter,
+      `🎲 **Sorteio feito!** ${roda.length} participantes. Cada um recebeu no privado quem tirou.` +
+      (semDM.length ? `\n\n📪 Não consegui mandar DM pra ${semDM.map((p) => `<@${p}>`).join(", ")}: usem \`/amigosecreto meu\` pra ver quem tiraram.` : "") +
+      `\n\nAgora é só indicar com \`/amigosecreto indicar\`. 🎬`);
+  }
+
+  if (acao === "revelar") {
+    if (a.status !== "sorteado") return responder(env, inter, a.status === "inscricoes" ? "Ainda falta sortear." : "Já foi revelado.");
+    await responder(env, inter, a.canal === inter.channel_id ? "🥁 Revelando..." : `🥁 Revelando em <#${a.canal}>...`);
+    await revelarAmigo(env, a);
+    return;
+  }
+
+  if (acao === "cancelar") {
+    await env.KV.put(chaveAmigo(guild), "null");
+    await indexarAmigo(env, guild, false);
+    return responder(env, inter, "Amigo secreto cancelado. 🗑️");
+  }
+
+  return responder(env, inter, "Comando desconhecido.");
+}
+
+// Agendamento: revela no prazo e acompanha no Letterboxd quem assistiu o presente.
+async function checarAmigos(env) {
+  const guilds = (await env.KV.get("amigos", "json")) || [];
+  if (!guilds.length) return;
+  let contas = null;
+  const feeds = {};
+  for (const guild of guilds) {
+    const a = await lerAmigo(env, guild);
+    if (!a) { await indexarAmigo(env, guild, false); continue; }
+    try {
+      if (a.status === "sorteado" && a.prazo && new Date() >= new Date(a.prazo)) {
+        await revelarAmigo(env, a);
+        continue;
+      }
+      if (a.status !== "revelado") continue;
+
+      contas ??= await lerLetterboxd(env);
+      let mudou = false;
+      for (const [doador, alvo] of Object.entries(a.pares)) {
+        const ind = a.indicacoes[doador];
+        if (!ind || a.assistidos[doador]) continue;
+        const usuario = Object.entries(contas).find(([, c]) => c.discord === alvo)?.[0];
+        if (!usuario) continue;
+        feeds[usuario] ??= await feedLetterboxd(usuario).then((f) => f?.itens || []).catch(() => []);
+        const e = feeds[usuario].find((x) => x.publicado >= a.sorteadoEm && bateComIndicacao(x, ind));
+        if (!e) continue;
+        a.assistidos[doador] = { nota: e.nota, curtiu: e.curtiu, link: e.link, em: e.publicado };
+        mudou = true;
+        const embed = {
+          color: COR_AMIGO,
+          description: `🍿 <@${alvo}> assistiu o presente de <@${doador}>!\n\n**[${nomeFilme(e)}](${e.link})**\n` +
+            `${e.nota ? `**${estrelas(e.nota)}**` : "*sem nota*"}${e.curtiu ? "  ·  ❤️" : ""}` +
+            (e.texto ? `\n\n${e.spoiler ? `||${e.texto.slice(0, 1500)}||` : e.texto.slice(0, 1500)}` : ""),
+        };
+        if (e.poster || ind.poster) embed.thumbnail = { url: e.poster || ind.poster };
+        await postarNoCanal(env, a.canal, { embeds: [embed], allowed_mentions: { parse: [] } });
+      }
+
+      const pendentes = Object.keys(a.pares).filter((d) => a.indicacoes[d] && !a.assistidos[d]);
+      const venceu = Date.now() - new Date(a.reveladoEm).getTime() > DIAS_ACOMPANHAR * 864e5;
+      if (!pendentes.length || venceu) {
+        await postarNoCanal(env, a.canal, { embeds: [embedResultado(a, true)], allowed_mentions: { parse: [] } });
+        a.status = "encerrado";
+        await salvarAmigo(env, a);
+        await indexarAmigo(env, guild, false);
+      } else if (mudou) {
+        await salvarAmigo(env, a);
+      }
+    } catch (e) {
+      console.log(`Amigo secreto ${guild}: ${e}`);
+    }
+  }
+}
+
 async function executar(env, inter) {
   const cmd = inter.data.name;
+  if (cmd.startsWith("amigosecreto.")) return cmdAmigo(env, inter, cmd.split(".")[1]);
   const quem = inter.member?.user?.id || inter.user?.id;
   const seguidos = await lerSeguidos(env);
 
@@ -1171,8 +1557,8 @@ async function executar(env, inter) {
     const lb = Object.entries(await lerLetterboxd(env)).map(
       ([u, c]) => `• [${u}](${LB}/${u}/)` + (c.discord ? ` — <@${c.discord}>` : "")
     );
-    let txt = linhas.length ? `**🎵 Musicboard (${linhas.length}):**\n${linhas.join("\n")}` : "**🎵 Musicboard:** ninguém ainda. Use `/seguir`.";
-    txt += lb.length ? `\n\n**🎬 Letterboxd (${lb.length}):**\n${lb.join("\n")}` : "\n\n**🎬 Letterboxd:** ninguém ainda. Use `/letterboxd`.";
+    let txt = linhas.length ? `**🎵 Musicboard (${linhas.length}):**\n${linhas.join("\n")}` : "**🎵 Musicboard:** ninguém ainda. Use `/musica seguir`.";
+    txt += lb.length ? `\n\n**🎬 Letterboxd (${lb.length}):**\n${lb.join("\n")}` : "\n\n**🎬 Letterboxd:** ninguém ainda. Use `/filme seguir`.";
     return responder(env, inter, txt.slice(0, 2000));
   }
 
@@ -1265,7 +1651,7 @@ export default {
       ok(!!env.DISCORD_BOT_TOKEN, "DISCORD_BOT_TOKEN preenchido");
       if (env.KV) {
         const d = await destinos(env);
-        ok(!!d.musicas || !!env.DISCORD_WEBHOOK, d.musicas ? "Canal de músicas definido" : env.DISCORD_WEBHOOK ? "Músicas ainda pelo webhook antigo (use /canal tipo:Músicas)" : "Nenhum canal de músicas (use /canal tipo:Músicas)");
+        ok(!!d.musicas || !!env.DISCORD_WEBHOOK, d.musicas ? "Canal de músicas definido" : env.DISCORD_WEBHOOK ? "Músicas ainda pelo webhook antigo (use /canal)" : "Nenhum canal de músicas (use /canal)");
         if (d.musicas) ok(true, `Filmes: ${d.filmes === d.musicas ? "mesmo canal das músicas" : "canal próprio"} · Resumo: ${d.resumo === d.musicas ? "mesmo canal das músicas" : "canal próprio"}`);
       }
       try {
@@ -1279,7 +1665,7 @@ export default {
     const corpo = await req.text();
     if (!(await assinaturaValida(req, corpo, env.DISCORD_PUBLIC_KEY))) return new Response("assinatura inválida", { status: 401 });
 
-    const inter = JSON.parse(corpo);
+    const inter = normalizar(JSON.parse(corpo));
     if (inter.type === 1) return json({ type: 1 }); // PING do Discord
     if (inter.type === 2) {
       if (inter.data.name === "ajuda") {
@@ -1288,7 +1674,8 @@ export default {
       ctx.waitUntil(
         executar(env, inter).catch((e) => responder(env, inter, `Deu erro: ${e.message}`))
       );
-      return json({ type: 5 }); // "pensando..." enquanto busca no Musicboard
+      const privado = ["amigosecreto.meu", "amigosecreto.indicar"].includes(inter.data.name);
+      return json(privado ? { type: 5, data: { flags: 64 } } : { type: 5 }); // "pensando..." (64 = só quem usou vê)
     }
     return new Response("tipo não suportado", { status: 400 });
   },
@@ -1301,5 +1688,6 @@ export default {
     ctx.waitUntil(checar(env));
     ctx.waitUntil(checarLetterboxd(env).catch((e) => console.log("letterboxd: " + e)));
     ctx.waitUntil(lerSeguidos(env).then((sg) => resumoSemanal(env, sg)).catch((e) => console.log("resumo: " + e)));
+    ctx.waitUntil(checarAmigos(env).catch((e) => console.log("amigo secreto: " + e)));
   },
 };
