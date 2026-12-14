@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "14";
+const VERSAO_COMANDOS = "15";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -29,6 +29,17 @@ const OPT_USUARIO = { type: 3, name: "usuario", description: "Ou o nome no Music
 const OPT_USUARIO_LB = { type: 3, name: "usuario", description: "Ou o nome no Letterboxd (letterboxd.com/NOME)" };
 const OPT_QTD = { type: 4, name: "quantidade", description: "Quantos mostrar (1 a 15, padrão 10)", min_value: 1, max_value: 15 };
 const sub = (name, description, options = []) => ({ type: 1, name, description, options });
+const OPT_AUTOMACAO_OBRIG = {
+  type: 3, name: "automacao", description: "Qual automação", required: true,
+  choices: [
+    { name: "📅 Resumo da semana", value: "resumo" },
+    { name: "🎂 Aniversário de álbum", value: "aniversario" },
+    { name: "🏆 Destaque do mês", value: "destaque" },
+    { name: "🎁 Retrospectiva da galera", value: "retrospectiva" },
+    { name: "⚔️ Duelo da semana", value: "duelo" },
+    { name: "📀🎬 Clube da semana", value: "clube" },
+  ],
+};
 const OPT_TIPO_CLUBE = {
   type: 3, name: "tipo", description: "Álbum ou filme", required: true,
   choices: [{ name: "📀 Álbum", value: "album" }, { name: "🎬 Filme", value: "filme" }],
@@ -187,6 +198,21 @@ const COMANDOS = [
       ]),
     ],
   },
+  {
+    name: "automacoes",
+    description: "Liga, desliga e escolhe o canal das automações do bot (só admins)",
+    default_member_permissions: "16",
+    dm_permission: false,
+    options: [
+      sub("ver", "Mostra o que está ligado e em qual canal"),
+      sub("ligar", "Liga uma automação", [OPT_AUTOMACAO_OBRIG]),
+      sub("desligar", "Desliga uma automação", [OPT_AUTOMACAO_OBRIG]),
+      sub("canal", "Escolhe o canal de uma automação (ou de todas)", [
+        { type: 7, name: "canal", description: "Em qual canal postar", required: true, channel_types: [0, 5] },
+        { ...OPT_AUTOMACAO_OBRIG, required: false, description: "Qual automação (se não escolher, muda todas)" },
+      ]),
+    ],
+  },
   { name: "ranking", description: "Ranking da galera nos últimos 7 dias (músicas e filmes)" },
   { name: "lista", description: "Mostra quem o bot está seguindo no Musicboard e no Letterboxd" },
   { name: "ajuda", description: "Explica o que o bot faz e como usar cada comando" },
@@ -281,7 +307,7 @@ const AJUDA = {
     { name: "🎁 /retrospectiva", value: "Seu ano em música e cinema (ou `galera:True` pro grupo todo). No dia 31/12 às 20h sai a da galera no canal." },
     { name: "🏆 /pontos", value: "Cada nota, filme, review, clube, amigo secreto e jogo vale pontos. Quem fizer mais no mês vira o destaque! `ver` · `ranking`" },
     { name: "📋 /ranking · /lista", value: "Ranking da semana e quem está sendo seguido. Todo dia às 13h tem 🎂 aniversário de algum álbum que a galera ama." },
-    { name: "⚙️ Admins", value: "`/canal`: escolha o tipo (Músicas, Filmes ou Resumo) e o canal. `/clube ativar` liga o clube (com duelo toda quarta). `/pontos cargo` escolhe o cargo do destaque do mês." },
+    { name: "⚙️ Admins", value: "`/canal`: escolha o tipo (Músicas, Filmes ou Resumo) e o canal. `/automacoes` liga, desliga e escolhe o canal de cada automação. `/pontos cargo` escolhe o cargo do destaque do mês." },
     { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana." },
   ],
   footer: { text: "📝 = tem review escrita · ❤️ = curtiu · 🔁 = rewatch · ½ = meia estrela" },
@@ -644,8 +670,10 @@ async function resumoSemanal(env, seguidos) {
   const marca = agora.toISOString().slice(0, 10);
   if ((await env.KV.get("resumo")) === marca) return;
   await env.KV.put("resumo", marca);
+  const a = await automacao(env, "resumo");
+  if (!a.ligado) return;
   const embed = await rankingCompleto(env, seguidos, "📅 Resumo da semana");
-  if (embed) await postar(env, (await destinos(env)).resumo, { embeds: [embed], allowed_mentions: { parse: [] } });
+  if (embed) await postar(env, a.canal, { embeds: [embed], allowed_mentions: { parse: [] } });
 }
 
 // Gêneros do Musicboard (ids da própria API).
@@ -1872,7 +1900,7 @@ async function sortearClube(env, tipo, clube) {
   };
   const img = escolha.capa || escolha.poster;
   if (img) embed.thumbnail = { url: img };
-  await postar(env, tipo === "album" ? d.musicas : d.filmes, { embeds: [embed], allowed_mentions: { parse: [] } });
+  await postar(env, (await automacao(env, "clube", tipo)).canal, { embeds: [embed], allowed_mentions: { parse: [] } });
   return c.atual;
 }
 
@@ -1920,7 +1948,7 @@ async function revelarClube(env, tipo, clube) {
   const img = atual.capa || atual.poster;
   if (img) embed.thumbnail = { url: img };
   const d = await destinos(env);
-  await postar(env, tipo === "album" ? d.musicas : d.filmes, { embeds: [embed], allowed_mentions: { parse: [] } });
+  await postar(env, (await automacao(env, "clube", tipo)).canal, { embeds: [embed], allowed_mentions: { parse: [] } });
   atual.revelado = true;
   await salvarClube(env, clube);
   await somarPontos(env, Object.fromEntries(deram.filter((n) => n.id).map((n) => [n.id, 3]))).catch(() => {});
@@ -2244,7 +2272,7 @@ async function viradaDoMes(env) {
     const [vencedor, pts] = ranking[0];
     fim.historico = [...p.historico, { mes: p.mes, vencedor, pts }].slice(-24);
     let avisoCargo = "";
-    if (p.cargo) {
+    if (p.cargo && (await automacao(env, "destaque")).ligado) {
       try {
         await trocarCargo(env, p.cargo, antigo, vencedor);
         avisoCargo = `\n\nE leva o cargo <@&${p.cargo.role}> até o fim do mês! 👑`;
@@ -2253,7 +2281,9 @@ async function viradaDoMes(env) {
       }
     }
     await env.KV.put("pontos", JSON.stringify(fim));
-    await postar(env, (await destinos(env)).resumo, {
+    const auto = await automacao(env, "destaque");
+    if (!auto.ligado) return;
+    await postar(env, auto.canal, {
       embeds: [{
         color: COR_PONTOS,
         title: `🏆 Destaque de ${nomeMes(p.mes)}`,
@@ -2522,12 +2552,9 @@ async function dueloSemanal(env) {
   const hoje = agora.toISOString().slice(0, 10);
   if ((await env.KV.get("duelo_semanal")) === hoje) return;
   await env.KV.put("duelo_semanal", hoje);
-  const clube = await lerClube(env);
-  const d = await destinos(env);
   for (const tipo of ["album", "filme"]) {
-    if (!clube[tipo]?.ativo) continue;
-    const canal = tipo === "album" ? d.musicas : d.filmes;
-    if (canal) await postarDuelo(env, tipo, canal).catch((e) => console.log("duelo: " + e));
+    const a = await automacao(env, "duelo", tipo);
+    if (a.ligado && a.canal) await postarDuelo(env, tipo, a.canal).catch((e) => console.log("duelo: " + e));
   }
 }
 
@@ -2743,8 +2770,10 @@ async function retroFimDeAno(env) {
   const marca = `retro_galera_${d.getUTCFullYear()}`;
   if (await env.KV.get(marca)) return;
   await env.KV.put(marca, "1");
+  const auto = await automacao(env, "retrospectiva");
+  if (!auto.ligado) return;
   const embed = await embedRetroGalera(env, await lerSeguidos(env), d.getUTCFullYear());
-  await postar(env, (await destinos(env)).resumo, { content: "🎆 Fechando o ano! Retrospectiva da galera:", embeds: [embed], allowed_mentions: { parse: [] } });
+  await postar(env, auto.canal, { content: "🎆 Fechando o ano! Retrospectiva da galera:", embeds: [embed], allowed_mentions: { parse: [] } });
 }
 
 // Todo dia às 13h (Brasília): aniversário de um álbum que a galera amou.
@@ -2754,6 +2783,8 @@ async function aniversarioDoDia(env) {
   const hoje = d.toISOString().slice(0, 10);
   if ((await env.KV.get("aniversario")) === hoje) return;
   await env.KV.put("aniversario", hoje);
+  const auto = await automacao(env, "aniversario");
+  if (!auto.ligado) return;
   const acervo = (await env.KV.get("acervo", "json")) || {};
   const mmdd = hoje.slice(5);
   const ano = Number(hoje.slice(0, 4));
@@ -2775,7 +2806,99 @@ async function aniversarioDoDia(env) {
       "\n\nBora ouvir de novo? 🎧",
   };
   if (a.c) embed.thumbnail = { url: a.c };
-  await postar(env, (await destinos(env)).musicas, { embeds: [embed], allowed_mentions: { parse: [] } });
+  await postar(env, auto.canal, { embeds: [embed], allowed_mentions: { parse: [] } });
+}
+
+// ------------------------------------------------------------------ Automações: liga/desliga e canal de cada uma
+
+const AUTOMACOES = {
+  resumo: { nome: "📅 Resumo da semana", quando: "domingo 20h", padrao: (d) => d.resumo },
+  aniversario: { nome: "🎂 Aniversário de álbum", quando: "todo dia 13h", padrao: (d) => d.musicas },
+  destaque: { nome: "🏆 Destaque do mês", quando: "dia 1º", padrao: (d) => d.resumo },
+  retrospectiva: { nome: "🎁 Retrospectiva da galera", quando: "31/12 20h", padrao: (d) => d.resumo },
+  duelo: { nome: "⚔️ Duelo da semana", quando: "quarta 15h", padrao: (d, tipo) => (tipo === "filme" ? d.filmes : d.musicas) },
+  clube: { nome: "📀🎬 Clube da semana", quando: "segunda 12h e domingo 19h", padrao: (d, tipo) => (tipo === "filme" ? d.filmes : d.musicas) },
+};
+const lerAutomacoes = async (env) => (await env.KV.get("automacoes", "json")) || {};
+
+// Diz se a automação está ligada e em qual canal ela posta.
+async function automacao(env, chave, tipo) {
+  const cfg = (await lerAutomacoes(env))[chave] || {};
+  const d = await destinos(env);
+  let ligado = cfg.ligado ?? true;
+  if (chave === "duelo" && cfg.ligado === undefined) ligado = !!(await lerClube(env))[tipo]?.ativo; // padrão antigo: segue o clube
+  if (chave === "clube") ligado = !!(await lerClube(env))[tipo]?.ativo;
+  return { ligado, canal: cfg.canal || AUTOMACOES[chave].padrao(d, tipo) };
+}
+
+async function cmdAutomacoes(env, inter, acao) {
+  if (!ehAdmin(inter)) return responder(env, inter, "Só admins podem mexer nas automações.");
+  const autos = await lerAutomacoes(env);
+  const chave = opcao(inter, "automacao");
+
+  if (acao === "ver") {
+    const clube = await lerClube(env);
+    const d = await destinos(env);
+    const linhas = Object.entries(AUTOMACOES).map(([k, a]) => {
+      const cfg = autos[k] || {};
+      let ligado = cfg.ligado ?? true;
+      let extra = "";
+      if (k === "clube") { ligado = clube.album?.ativo || clube.filme?.ativo; extra = ` (álbum ${clube.album?.ativo ? "✅" : "❌"} · filme ${clube.filme?.ativo ? "✅" : "❌"})`; }
+      if (k === "duelo" && cfg.ligado === undefined) { ligado = clube.album?.ativo || clube.filme?.ativo; extra = " (segue o clube)"; }
+      const canal = cfg.canal ? `<#${cfg.canal}>` : ["duelo", "clube"].includes(k) ? "canal de músicas/filmes" : (a.padrao(d) ? `<#${a.padrao(d)}>` : "*nenhum*");
+      return `${ligado ? "🟢" : "🔴"} **${a.nome}**${extra}\n   ${a.quando} · ${canal}`;
+    });
+    return responder(env, inter, {
+      embeds: [{
+        color: COR,
+        title: "⚙️ Automações",
+        description: linhas.join("\n") +
+          "\n\n`/automacoes ligar` · `/automacoes desligar` · `/automacoes canal` (escolha uma ou deixe em branco pra mudar todas)",
+        footer: { text: "Os posts de notas e filmes novos seguem o /canal" },
+      }],
+    });
+  }
+
+  if (acao === "ligar" || acao === "desligar") {
+    if (!AUTOMACOES[chave]) return responder(env, inter, "Escolha qual automação.");
+    const ligar = acao === "ligar";
+    if (chave === "clube") {
+      const clube = await lerClube(env);
+      const sorteados = [];
+      for (const tipo of ["album", "filme"]) {
+        clube[tipo].ativo = ligar;
+        await salvarClube(env, clube);
+        if (ligar && (!clube[tipo].atual || clube[tipo].atual.revelado)) {
+          const novo = await sortearClube(env, tipo, clube).catch(() => null);
+          if (novo) sorteados.push(novo.titulo);
+        }
+      }
+      return responder(env, inter, ligar
+        ? `🟢 Clube da semana ligado (álbum e filme).${sorteados.length ? ` Já sorteei: **${sorteados.join("** e **")}**.` : ""}\nPra ligar só um dos dois, use \`/clube ativar\`.`
+        : "🔴 Clube da semana desligado (álbum e filme).");
+    }
+    autos[chave] = { ...autos[chave], ligado: ligar };
+    await env.KV.put("automacoes", JSON.stringify(autos));
+    return responder(env, inter, `${ligar ? "🟢" : "🔴"} **${AUTOMACOES[chave].nome}** ${ligar ? "ligado" : "desligado"}.` +
+      (chave === "destaque" && !ligar ? "\n(Os pontos continuam zerando todo mês; só o anúncio e o cargo param.)" : ""));
+  }
+
+  if (acao === "canal") {
+    const canal = opcao(inter, "canal");
+    const alvos = chave ? [chave] : Object.keys(AUTOMACOES);
+    if (chave && !AUTOMACOES[chave]) return responder(env, inter, "Automação inválida.");
+    try {
+      await postarNoCanal(env, canal, {
+        content: `✅ A partir de agora, ${alvos.length > 1 ? "as **automações** do bot" : `**${AUTOMACOES[chave].nome}**`} aparece${alvos.length > 1 ? "m" : ""} aqui!`,
+      });
+    } catch {
+      return responder(env, inter, `Não consegui postar em <#${canal}>. 😕 O bot precisa de **Ver canal**, **Enviar mensagens**, **Inserir links** e **Criar enquetes** (pro duelo) lá.`);
+    }
+    for (const k of alvos) autos[k] = { ...autos[k], canal };
+    await env.KV.put("automacoes", JSON.stringify(autos));
+    return responder(env, inter, `Pronto! ${alvos.map((k) => AUTOMACOES[k].nome).join(", ")} → <#${canal}>`);
+  }
+  return responder(env, inter, "Comando desconhecido.");
 }
 
 async function executar(env, inter) {
@@ -2786,6 +2909,7 @@ async function executar(env, inter) {
   if (cmd.startsWith("jogo.")) return cmdJogo(env, inter, cmd.split(".")[1]);
   if (cmd.startsWith("pontos.")) return cmdPontos(env, inter, cmd.split(".")[1]);
   if (cmd === "retrospectiva") return cmdRetrospectiva(env, inter);
+  if (cmd.startsWith("automacoes.")) return cmdAutomacoes(env, inter, cmd.split(".")[1]);
   const quem = inter.member?.user?.id || inter.user?.id;
   const seguidos = await lerSeguidos(env);
 
