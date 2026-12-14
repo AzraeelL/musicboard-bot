@@ -17,7 +17,7 @@ const SITE = "https://musicboard.app";
 const COR = 0xf2c94c;
 const MAX_USUARIOS = 30;     // o plano grátis permite ~50 requisições externas por execução
 const ORCAMENTO = 45;
-const VERSAO_COMANDOS = "13";
+const VERSAO_COMANDOS = "14";
 const TIPOS = { album: "álbum", track: "faixa", artist: "artista" };
 
 // Usuários que já estavam no bot antigo (entram automaticamente na primeira execução).
@@ -156,6 +156,37 @@ const COMANDOS = [
       sub("proximo", "Revela as notas agora e sorteia o próximo (só admins)", [OPT_TIPO_CLUBE]),
     ],
   },
+  {
+    name: "jogo",
+    description: "Joguinhos de música e cinema com a galera",
+    dm_permission: false,
+    options: [
+      sub("quemfoi", "Adivinhe quem da galera deu essa nota"),
+      sub("maiormenor", "Qual tem a nota maior? Faça a maior sequência de acertos", [OPT_TIPO_CLUBE]),
+      sub("duelo", "Cria uma enquete: qual dos dois é melhor?", [OPT_TIPO_CLUBE]),
+      sub("recordes", "Maiores sequências do maior ou menor"),
+    ],
+  },
+  {
+    name: "retrospectiva",
+    description: "Retrospectiva do ano de música e cinema",
+    options: [
+      { type: 6, name: "membro", description: "De quem (se não informar, é você)" },
+      { type: 5, name: "galera", description: "Mostrar a retrospectiva do grupo todo" },
+    ],
+  },
+  {
+    name: "pontos",
+    description: "Pontos do mês: quem mais participa ganha destaque",
+    dm_permission: false,
+    options: [
+      sub("ver", "Seus pontos (ou de alguém) e como ganhar mais", [OPT_MEMBRO]),
+      sub("ranking", "Ranking de pontos do mês"),
+      sub("cargo", "Escolhe o cargo que o destaque do mês recebe (só admins)", [
+        { type: 8, name: "cargo", description: "Cargo do destaque do mês", required: true },
+      ]),
+    ],
+  },
   { name: "ranking", description: "Ranking da galera nos últimos 7 dias (músicas e filmes)" },
   { name: "lista", description: "Mostra quem o bot está seguindo no Musicboard e no Letterboxd" },
   { name: "ajuda", description: "Explica o que o bot faz e como usar cada comando" },
@@ -246,8 +277,11 @@ const AJUDA = {
         "Depois da revelação, quando alguém registrar no Letterboxd o filme que ganhou, eu aviso com a nota. 🍿",
     },
     { name: "📅 /clube", value: "Um álbum e um filme por semana pra galera: sai na segunda às 12h e as notas são reveladas domingo às 19h. `/clube atual` mostra as escolhas e quem já avaliou." },
-    { name: "🏆 /ranking · 📋 /lista", value: "Ranking da semana (músicas e filmes) e quem está sendo seguido." },
-    { name: "⚙️ Admins", value: "`/canal`: escolha o tipo (Músicas, Filmes ou Resumo) e o canal. `/clube ativar` liga o clube semanal. Só admins mexem no perfil de outra pessoa." },
+    { name: "🎮 /jogo", value: "`quemfoi` adivinhe quem deu a nota · `maiormenor` qual tem a nota maior (sequência e recordes) · `duelo` enquete entre dois · `recordes`" },
+    { name: "🎁 /retrospectiva", value: "Seu ano em música e cinema (ou `galera:True` pro grupo todo). No dia 31/12 às 20h sai a da galera no canal." },
+    { name: "🏆 /pontos", value: "Cada nota, filme, review, clube, amigo secreto e jogo vale pontos. Quem fizer mais no mês vira o destaque! `ver` · `ranking`" },
+    { name: "📋 /ranking · /lista", value: "Ranking da semana e quem está sendo seguido. Todo dia às 13h tem 🎂 aniversário de algum álbum que a galera ama." },
+    { name: "⚙️ Admins", value: "`/canal`: escolha o tipo (Músicas, Filmes ou Resumo) e o canal. `/clube ativar` liga o clube (com duelo toda quarta). `/pontos cargo` escolhe o cargo do destaque do mês." },
     { name: "📅 Todo domingo às 20h", value: "Eu posto o resumo da semana." },
   ],
   footer: { text: "📝 = tem review escrita · ❤️ = curtiu · 🔁 = rewatch · ½ = meia estrela" },
@@ -376,6 +410,7 @@ async function checar(env) {
   const seguidos = await lerSeguidos(env);
   const destino = (await destinos(env)).musicas;
   const alterados = {}; // nome -> novo cfg (ou null = remover)
+  const ganhos = {}; // discordId -> pontos
   let gastos = 1;
 
   for (const [nome, cfg] of Object.entries(seguidos)) {
@@ -406,6 +441,7 @@ async function checar(env) {
             allowed_mentions: { parse: [] }, // mostra a @menção sem notificar
           });
           gastos += 1;
+          if (cfg.discord) ganhos[cfg.discord] = (ganhos[cfg.discord] || 0) + 1 + (review ? 1 : 0);
         }
         cfg.ultimo = nota.created_at;
         alterados[nome] = cfg;
@@ -415,6 +451,7 @@ async function checar(env) {
     }
   }
 
+  await somarPontos(env, ganhos).catch((e) => console.log("pontos: " + e));
   if (Object.keys(alterados).length) {
     // Relê antes de salvar para não apagar um /seguir ou /parar feito durante esta execução.
     const atual = (await env.KV.get("seguidos", "json")) || seguidos;
@@ -952,6 +989,7 @@ async function checarLetterboxd(env) {
   const contas = await lerLetterboxd(env);
   const canal = (await destinos(env)).filmes;
   const alterados = {};
+  const ganhos = {};
   for (const [usuario, conta] of Object.entries(contas)) {
     try {
       const feed = await feedLetterboxd(usuario);
@@ -960,12 +998,14 @@ async function checarLetterboxd(env) {
       for (const e of novas.slice(0, 5)) {
         await postar(env, canal, embedFilme(e, conta, conta.discord));
         alterados[usuario] = e.publicado;
+        if (conta.discord) ganhos[conta.discord] = (ganhos[conta.discord] || 0) + 1 + (e.tipo === "review" ? 1 : 0);
       }
       if (novas.length > 5) alterados[usuario] = novas.at(-1).publicado; // não despeja um monte de uma vez
     } catch (e) {
       console.log(`Letterboxd ${usuario}: ${e}`);
     }
   }
+  await somarPontos(env, ganhos).catch((e) => console.log("pontos: " + e));
   if (Object.keys(alterados).length) {
     const atual = await lerLetterboxd(env); // relê pra não perder comandos feitos no meio-tempo
     for (const [u, ult] of Object.entries(alterados)) if (atual[u]) atual[u].ultimo = ult;
@@ -1734,6 +1774,7 @@ async function checarAmigos(env) {
         const e = feeds[usuario].find((x) => x.publicado >= a.sorteadoEm && bateComIndicacao(x, ind));
         if (!e) continue;
         a.assistidos[doador] = { nota: e.nota, curtiu: e.curtiu, link: e.link, em: e.publicado };
+        await somarPontos(env, { [doador]: 3, [alvo]: 2 }).catch(() => {});
         mudou = true;
         const embed = {
           color: COR_AMIGO,
@@ -1842,7 +1883,7 @@ async function notasDoClube(env, tipo, atual) {
     const res = await Promise.all(ativos(seguidos).map(async ([nome, cfg]) => {
       try {
         const r = (await mb("/ratings/", { creator: cfg.uid, content_id: atual.id, limit: 1 }))?.results?.[0];
-        return { quem: quemE(nome, cfg), nota: r?.rating || null, review: !!r?.review_uid, curtiu: false };
+        return { id: cfg.discord, quem: quemE(nome, cfg), nota: r?.rating || null, review: !!r?.review_uid, curtiu: false };
       } catch {
         return { quem: quemE(nome, cfg), nota: null };
       }
@@ -1852,7 +1893,7 @@ async function notasDoClube(env, tipo, atual) {
   const feeds = await feedsDaGalera(env, await lerLetterboxd(env));
   return feeds.map((f) => {
     const e = f.itens.find((x) => String(x.tmdb) === String(atual.tmdb));
-    return { quem: quemLb(f.usuario, f.c), nota: e ? e.nota || 0 : null, curtiu: !!e?.curtiu, review: e?.tipo === "review" };
+    return { id: f.c.discord, quem: quemLb(f.usuario, f.c), nota: e ? e.nota || 0 : null, curtiu: !!e?.curtiu, review: e?.tipo === "review" };
   });
 }
 
@@ -1882,6 +1923,7 @@ async function revelarClube(env, tipo, clube) {
   await postar(env, tipo === "album" ? d.musicas : d.filmes, { embeds: [embed], allowed_mentions: { parse: [] } });
   atual.revelado = true;
   await salvarClube(env, clube);
+  await somarPontos(env, Object.fromEntries(deram.filter((n) => n.id).map((n) => [n.id, 3]))).catch(() => {});
 }
 
 async function cmdClube(env, inter, acao) {
@@ -2084,6 +2126,7 @@ async function cmdPerfilGeral(env, inter) {
   } else fields.push({ name: "🎬 Cinema", inline: true, value: "Não ligado.\n`/filme seguir`" });
 
   const linhas = [];
+  const pts = (await lerPontos(env)).pts[id] || 0;
   const badges = medalhas(m, c);
   if (badges.length) linhas.push(badges.map((b) => `\`${b}\``).join(" "));
   if (m || c) {
@@ -2094,6 +2137,7 @@ async function cmdPerfilGeral(env, inter) {
         (mesM && mesC ? (mesM > mesC * 2 ? " · mais na vibe da música 🎶" : mesC > mesM * 2 ? " · mais na vibe do cinema 🎞️" : " · equilibrado ⚖️") : ""));
     else linhas.push("*Sem atividade no último mês.* 😴");
   }
+  if (pts) linhas.push(`🏆 **${pts}** ponto${pts === 1 ? "" : "s"} em ${nomeMes(mesAtual())}`);
 
   const embed = {
     color: COR,
@@ -2109,11 +2153,639 @@ async function cmdPerfilGeral(env, inter) {
   return responder(env, inter, { embeds: [embed] });
 }
 
+// ------------------------------------------------------------------ Pontos do mês
+
+const COR_PONTOS = 0xf1c40f;
+const mesAtual = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 7); // "2026-12" no horário de Brasília
+const NOMES_MES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const nomeMes = (m) => `${NOMES_MES[Number(m.slice(5, 7)) - 1]} de ${m.slice(0, 4)}`;
+const lerPontos = async (env) => (await env.KV.get("pontos", "json")) || { mes: mesAtual(), pts: {}, historico: [], cargo: null };
+
+// Soma pontos de várias pessoas numa gravação só. mapa = { discordId: pontos }
+async function somarPontos(env, mapa) {
+  const entradas = Object.entries(mapa).filter(([id, n]) => id && id !== "undefined" && n);
+  if (!entradas.length) return;
+  const p = await lerPontos(env);
+  if (p.mes !== mesAtual()) return; // a virada do mês ainda não rodou; ela zera tudo logo em seguida
+  for (const [id, n] of entradas) p.pts[id] = (p.pts[id] || 0) + n;
+  await env.KV.put("pontos", JSON.stringify(p));
+}
+
+const COMO_GANHAR =
+  "🎵 Nota no Musicboard: **1** (+1 se tiver review)\n" +
+  "🎬 Filme no Letterboxd: **1** (+1 se tiver review)\n" +
+  "📅 Avaliar a escolha do clube da semana: **3**\n" +
+  "🎁 Amigo secreto: **3** pra quem deu o presente e **2** pra quem assistiu\n" +
+  "🎯 Acertar o *quem deu essa nota*: **2**\n" +
+  "⬆️ Maior ou menor: **1** a cada 2 acertos seguidos";
+
+async function cmdPontos(env, inter, acao) {
+  const p = await lerPontos(env);
+  const eu = inter.member?.user?.id || inter.user?.id;
+  const ranking = Object.entries(p.pts).sort((a, b) => b[1] - a[1]);
+
+  if (acao === "ver") {
+    const id = opcao(inter, "membro") || eu;
+    const pos = ranking.findIndex(([x]) => x === id);
+    return responder(env, inter, {
+      embeds: [{
+        color: COR_PONTOS,
+        title: `🏆 Pontos de ${nomeMes(p.mes)}`,
+        description: `<@${id}> tem **${p.pts[id] || 0}** ponto${p.pts[id] === 1 ? "" : "s"}` + (pos >= 0 ? ` · **${pos + 1}º** lugar` : "") +
+          `\n\n**Como ganhar:**\n${COMO_GANHAR}` +
+          (p.cargo ? `\n\nNo fim do mês, quem tiver mais pontos ganha o cargo <@&${p.cargo.role}>.` : ""),
+      }],
+    });
+  }
+
+  if (acao === "ranking") {
+    if (!ranking.length) return responder(env, inter, `Ninguém fez ponto em ${nomeMes(p.mes)} ainda. Bora avaliar alguma coisa! 🎧`);
+    const ultimo = p.historico.at(-1);
+    return responder(env, inter, {
+      embeds: [{
+        color: COR_PONTOS,
+        title: `🏆 Ranking de ${nomeMes(p.mes)}`,
+        description: ranking.slice(0, 15).map(([id, n], i) => `${["🥇", "🥈", "🥉"][i] || `**${i + 1}.**`} <@${id}> — **${n}**`).join("\n") +
+          (ultimo ? `\n\n*Destaque de ${nomeMes(ultimo.mes)}: <@${ultimo.vencedor}> (${ultimo.pts} pontos)*` : ""),
+        footer: { text: "Use /pontos ver pra saber como ganhar pontos" },
+      }],
+    });
+  }
+
+  if (acao === "cargo") {
+    if (!ehAdmin(inter)) return responder(env, inter, "Só admins podem escolher o cargo do destaque do mês.");
+    p.cargo = { guild: inter.guild_id, role: opcao(inter, "cargo") };
+    await env.KV.put("pontos", JSON.stringify(p));
+    return responder(env, inter,
+      `Pronto! No fim de cada mês, quem tiver mais pontos ganha <@&${p.cargo.role}> (e quem tinha perde).\n\n` +
+      "⚠️ Pra funcionar, o bot precisa da permissão **Gerenciar cargos**, e o cargo do bot tem que estar **acima** desse cargo na lista de cargos do servidor.");
+  }
+  return responder(env, inter, "Comando desconhecido.");
+}
+
+async function trocarCargo(env, cargo, tirar, dar) {
+  const url = (u) => `https://discord.com/api/v10/guilds/${cargo.guild}/members/${u}/roles/${cargo.role}`;
+  const h = { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "X-Audit-Log-Reason": "Destaque do mes" };
+  if (tirar && tirar !== dar) await fetch(url(tirar), { method: "DELETE", headers: h }).catch(() => {});
+  if (dar) {
+    const r = await fetch(url(dar), { method: "PUT", headers: h });
+    if (!r.ok) throw new Error(`cargo ${r.status}`);
+  }
+}
+
+// Roda em todo agendamento: quando o mês muda, anuncia o destaque, troca o cargo e zera os pontos.
+async function viradaDoMes(env) {
+  const p = await env.KV.get("pontos", "json");
+  if (!p || p.mes === mesAtual()) return;
+  const ranking = Object.entries(p.pts).sort((a, b) => b[1] - a[1]);
+  const antigo = p.historico.at(-1)?.vencedor || null;
+  const fim = { mes: mesAtual(), pts: {}, historico: p.historico, cargo: p.cargo };
+  if (ranking.length) {
+    const [vencedor, pts] = ranking[0];
+    fim.historico = [...p.historico, { mes: p.mes, vencedor, pts }].slice(-24);
+    let avisoCargo = "";
+    if (p.cargo) {
+      try {
+        await trocarCargo(env, p.cargo, antigo, vencedor);
+        avisoCargo = `\n\nE leva o cargo <@&${p.cargo.role}> até o fim do mês! 👑`;
+      } catch {
+        avisoCargo = "\n\n*(Não consegui dar o cargo: confira se o bot tem **Gerenciar cargos** e se o cargo dele está acima.)*";
+      }
+    }
+    await env.KV.put("pontos", JSON.stringify(fim));
+    await postar(env, (await destinos(env)).resumo, {
+      embeds: [{
+        color: COR_PONTOS,
+        title: `🏆 Destaque de ${nomeMes(p.mes)}`,
+        description: `Parabéns <@${vencedor}>, com **${pts}** pontos! 🎉\n\n` +
+          ranking.slice(0, 5).map(([id, n], i) => `${["🥇", "🥈", "🥉"][i] || `**${i + 1}.**`} <@${id}> — ${n}`).join("\n") + avisoCargo +
+          "\n\nOs pontos zeraram. Valendo o mês novo!",
+      }],
+      allowed_mentions: { users: [vencedor] },
+    }).catch((e) => console.log("anúncio do mês: " + e));
+  } else {
+    await env.KV.put("pontos", JSON.stringify(fim));
+  }
+}
+
+// ------------------------------------------------------------------ Jogos
+
+const COR_JOGO = 0x9b59b6;
+const novoId = () => Math.random().toString(36).slice(2, 10);
+const DIA = { expirationTtl: 86400 }; // estado dos jogos some sozinho depois de 1 dia
+const embaralhar = (xs) => { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+// ---- 🎯 Quem deu essa nota?
+
+async function cmdQuemFoi(env, inter) {
+  const seguidos = await lerSeguidos(env);
+  const contas = await lerLetterboxd(env);
+  // Todo mundo que pode aparecer como opção (com ou sem Discord ligado).
+  const pessoas = new Map();
+  for (const [nome, c] of ativos(seguidos)) pessoas.set(c.discord || `mb:${nome}`, { id: c.discord || null, nome: c.perfil?.name || c.perfil?.username || nome });
+  for (const [u, c] of Object.entries(contas)) if (!pessoas.has(c.discord || `lb:${u}`)) pessoas.set(c.discord || `lb:${u}`, { id: c.discord || null, nome: c.nome || u });
+  if (pessoas.size < 3) return responder(env, inter, "Precisa de pelo menos 3 pessoas ligadas (Musicboard ou Letterboxd) pra jogar. 😅");
+
+  const candidatos = [];
+  const [galera, feeds] = await Promise.all([notasRecentesDaGalera(seguidos, 120, 30), feedsDaGalera(env, contas)]);
+  for (const g of galera) for (const n of g.notas) if (n.rating) candidatos.push({ tipo: "mb", chave: g.cfg.discord || `mb:${g.nome}`, n });
+  for (const f of feeds) for (const e of f.itens) if (e.nota) candidatos.push({ tipo: "lb", chave: f.c.discord || `lb:${f.usuario}`, e });
+  if (!candidatos.length) return responder(env, inter, "Não achei notas recentes da galera pra montar o jogo.");
+  // Dá preferência pra notas com review (mais divertido de adivinhar).
+  const comTexto = candidatos.filter((c) => c.n?.review_uid || c.e?.texto);
+  const pool = comTexto.length && Math.random() < 0.7 ? comTexto : candidatos;
+  const alvo = pool[Math.floor(Math.random() * pool.length)];
+
+  let obra, link, capa, nota, texto = "";
+  if (alvo.tipo === "mb") {
+    const c = alvo.n.content || {};
+    obra = nomeObra(c); link = linkObra(c); capa = c.cover_medium || c.cover; nota = alvo.n.rating;
+    if (alvo.n.review_uid) texto = ((await mb(`/reviews/${alvo.n.review_uid}/`).catch(() => null))?.description || "").trim();
+  } else {
+    obra = nomeFilme(alvo.e); link = paginaFilme(alvo.e); capa = alvo.e.poster; nota = alvo.e.nota;
+    texto = alvo.e.spoiler ? "" : alvo.e.texto;
+  }
+  const outras = embaralhar([...pessoas.keys()].filter((k) => k !== alvo.chave)).slice(0, 3);
+  const opcoes = embaralhar([alvo.chave, ...outras]);
+  const gid = novoId();
+  await env.KV.put(`qf:${gid}`, JSON.stringify({ certo: opcoes.indexOf(alvo.chave), opcoes: opcoes.map((k) => pessoas.get(k)), respostas: {}, acertos: 0 }), DIA);
+
+  const embed = {
+    color: COR_JOGO,
+    title: "🎯 Quem deu essa nota?",
+    description: `Alguém da galera deu **${estrelas(nota)}** pra **[${obra}](${link})**` +
+      (texto ? `\n\n> ${texto.slice(0, 500).replace(/\n+/g, "\n> ")}${texto.length > 500 ? "…" : ""}` : "") +
+      "\n\nClique em quem você acha que foi. A resposta aparece só pra você!",
+    footer: { text: "0 respostas" },
+  };
+  if (capa) embed.thumbnail = { url: capa };
+  return responder(env, inter, {
+    embeds: [embed],
+    components: [{
+      type: 1,
+      components: opcoes.map((k, i) => ({ type: 2, style: 2, label: pessoas.get(k).nome.slice(0, 80), custom_id: `qf|${gid}|${i}` })),
+    }],
+  });
+}
+
+async function cliqueQuemFoi(env, inter, gid, escolha, ctx) {
+  const quem = inter.member?.user?.id || inter.user?.id;
+  const estado = await env.KV.get(`qf:${gid}`, "json");
+  if (!estado) return json({ type: 4, data: { content: "Esse jogo já acabou. Comece outro com `/jogo quemfoi`!", flags: 64 } });
+  if (estado.respostas[quem] !== undefined) return json({ type: 4, data: { content: "Você já respondeu esse! 😉", flags: 64 } });
+  const acertou = Number(escolha) === estado.certo;
+  estado.respostas[quem] = Number(escolha);
+  if (acertou) estado.acertos++;
+  await env.KV.put(`qf:${gid}`, JSON.stringify(estado), DIA);
+  const certo = estado.opcoes[estado.certo];
+  const total = Object.keys(estado.respostas).length;
+
+  // Atualiza o contador na mensagem e manda o resultado só pra quem clicou.
+  const msg = inter.message || {};
+  const embeds = (msg.embeds || []).map((e, i) => (i === 0 ? { ...e, footer: { text: `${total} resposta${total === 1 ? "" : "s"} · ${estado.acertos} acerto${estado.acertos === 1 ? "" : "s"}` } } : e));
+  ctx.waitUntil((async () => {
+    if (acertou) await somarPontos(env, { [quem]: 2 });
+    await fetch(`https://discord.com/api/v10/webhooks/${env.DISCORD_APP_ID}/${inter.token}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: acertou ? `✅ **Acertou!** Foi ${certo.id ? `<@${certo.id}>` : `**${certo.nome}**`}. +2 pontos 🏆` : `❌ **Errou!** Foi ${certo.id ? `<@${certo.id}>` : `**${certo.nome}**`}.`,
+        flags: 64,
+        allowed_mentions: { parse: [] },
+      }),
+    }).catch(() => {});
+  })());
+  return json({ type: 7, data: { embeds, components: msg.components } });
+}
+
+// ---- ⬆️⬇️ Maior ou menor
+
+async function poolMaiorMenor(env, tipo) {
+  if (tipo === "album") {
+    const lista = (await mb("/albums/", { order_by: "-ratings_count", limit: 50, offset: 50 * Math.floor(Math.random() * 8) }))?.results || [];
+    return embaralhar(lista.filter((a) => (a.record_type || "album") === "album" && a.ratings_count >= 300 && a.average_rating))
+      .map((a) => ({ n: nomeObra(a), v: Math.round(a.average_rating * 10) / 10, mostra: `${(a.average_rating / 2).toFixed(2)}/5`, capa: a.cover_medium || a.cover || null, link: linkObra(a) }));
+  }
+  const pags = embaralhar([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).slice(0, 2);
+  const res = await Promise.all(pags.map((page) => tmdb(env, "/discover/movie", { sort_by: "popularity.desc", "vote_count.gte": 2000, page })));
+  return embaralhar(res.flatMap((r) => r.results || []).filter((f) => f.vote_average))
+    .map((f) => ({ n: `${f.title}${f.release_date ? ` (${f.release_date.slice(0, 4)})` : ""}`, v: Math.round(f.vote_average * 10) / 10, mostra: `${f.vote_average.toFixed(1)}/10`, capa: posterTmdb(f.poster_path), link: linkLbTmdb(f.id) }));
+}
+
+function telaMaiorMenor(g, aviso) {
+  const fonte = g.tipo === "album" ? "Musicboard" : "TMDB";
+  const a = g.pool[g.i], b = g.pool[g.i + 1];
+  const ea = { color: COR_JOGO, title: a.n.slice(0, 256), url: a.link, description: `⭐ **${a.mostra}** no ${fonte}` };
+  const eb = { color: 0x2c2f33, title: b.n.slice(0, 256), url: b.link, description: `❓ **???** no ${fonte}\n\nTem nota **maior** ou **menor** que *${a.n.slice(0, 80)}*?` };
+  if (a.capa) ea.thumbnail = { url: a.capa };
+  if (b.capa) eb.thumbnail = { url: b.capa };
+  return {
+    content: `${aviso ? aviso + "\n" : ""}<@${g.dono}> · ⬆️⬇️ **Maior ou menor** (${g.tipo === "album" ? "álbuns" : "filmes"}) · Sequência: **${g.streak}**`,
+    embeds: [ea, eb],
+    components: [{ type: 1, components: [
+      { type: 2, style: 3, label: "Maior", emoji: { name: "⬆️" }, custom_id: `mm|${g.id}|maior` },
+      { type: 2, style: 4, label: "Menor", emoji: { name: "⬇️" }, custom_id: `mm|${g.id}|menor` },
+    ] }],
+    allowed_mentions: { parse: [] },
+  };
+}
+
+async function cmdMaiorMenor(env, inter) {
+  const tipo = opcao(inter, "tipo") === "filme" ? "filme" : "album";
+  let pool;
+  try {
+    pool = await poolMaiorMenor(env, tipo);
+  } catch (e) {
+    return responder(env, inter, tipo === "filme" ? erroTmdb(e) : `Não consegui buscar os álbuns agora (${e.message}).`);
+  }
+  // Tira valores repetidos em sequência pra não ter empate toda hora.
+  pool = pool.filter((x, i, arr) => i === 0 || x.v !== arr[i - 1].v).slice(0, 40);
+  if (pool.length < 2) return responder(env, inter, "Não achei itens suficientes pra jogar agora. Tente de novo!");
+  const g = { id: novoId(), dono: inter.member?.user?.id || inter.user?.id, tipo, pool, i: 0, streak: 0 };
+  await env.KV.put(`mm:${g.id}`, JSON.stringify(g), DIA);
+  return responder(env, inter, telaMaiorMenor(g));
+}
+
+async function cliqueMaiorMenor(env, inter, gid, palpite, ctx) {
+  const quem = inter.member?.user?.id || inter.user?.id;
+  const g = await env.KV.get(`mm:${gid}`, "json");
+  if (!g) return json({ type: 4, data: { content: "Esse jogo já acabou. Comece outro com `/jogo maiormenor`!", flags: 64 } });
+  if (g.dono !== quem) return json({ type: 4, data: { content: "Esse jogo é de outra pessoa. Comece o seu com `/jogo maiormenor`! 🎮", flags: 64 } });
+  const a = g.pool[g.i], b = g.pool[g.i + 1];
+  const acertou = palpite === "maior" ? b.v >= a.v : b.v <= a.v;
+  const revelado = `**${b.n}** tem **${b.mostra}** (${a.n} tem ${a.mostra})`;
+
+  if (acertou && g.i + 2 < g.pool.length) {
+    g.i++;
+    g.streak++;
+    await env.KV.put(`mm:${gid}`, JSON.stringify(g), DIA);
+    return json({ type: 7, data: telaMaiorMenor(g, `✅ Acertou! ${revelado}`) });
+  }
+
+  // Fim de jogo (errou ou acabaram os itens).
+  if (acertou) g.streak++;
+  await env.KV.delete?.(`mm:${gid}`);
+  const recordes = (await env.KV.get("recordes", "json")) || { album: {}, filme: {} };
+  const anterior = recordes[g.tipo][quem] || 0;
+  const novoRecorde = g.streak > anterior;
+  if (novoRecorde) {
+    recordes[g.tipo][quem] = g.streak;
+    await env.KV.put("recordes", JSON.stringify(recordes));
+  }
+  const pts = Math.floor(g.streak / 2);
+  if (pts) ctx.waitUntil(somarPontos(env, { [quem]: pts }));
+  return json({
+    type: 7,
+    data: {
+      content: `${acertou ? "🏁 **Acabaram os itens!** Zerou o jogo!" : `❌ **Errou!** ${revelado}`}\n` +
+        `<@${quem}> fez **${g.streak}** acerto${g.streak === 1 ? "" : "s"} seguido${g.streak === 1 ? "" : "s"}` +
+        (novoRecorde ? " · 🎉 **novo recorde pessoal!**" : ` · recorde: ${anterior}`) + (pts ? ` · +${pts} ponto${pts === 1 ? "" : "s"} 🏆` : ""),
+      embeds: [],
+      components: [],
+      allowed_mentions: { parse: [] },
+    },
+  });
+}
+
+async function cmdRecordes(env, inter) {
+  const r = (await env.KV.get("recordes", "json")) || { album: {}, filme: {} };
+  const bloco = (t) => {
+    const l = Object.entries(r[t]).sort((a, b) => b[1] - a[1]).slice(0, 10);
+    return l.length ? l.map(([id, n], i) => `${["🥇", "🥈", "🥉"][i] || `**${i + 1}.**`} <@${id}> — **${n}**`).join("\n") : "*Ninguém jogou ainda.*";
+  };
+  return responder(env, inter, {
+    embeds: [{
+      color: COR_JOGO,
+      title: "⬆️⬇️ Recordes do maior ou menor",
+      fields: [{ name: "📀 Álbuns", value: bloco("album"), inline: true }, { name: "🎬 Filmes", value: bloco("filme"), inline: true }],
+      footer: { text: "Jogue com /jogo maiormenor" },
+    }],
+  });
+}
+
+// ---- ⚔️ Duelo (enquete do Discord)
+
+async function montarDuelo(env, tipo) {
+  if (tipo === "album") {
+    const galera = await notasRecentesDaGalera(await lerSeguidos(env), 90, 30);
+    const vistos = new Set();
+    let opcoes = galera.flatMap((g) => g.notas.filter((n) => n.rating >= 9 && n.content?.type === "album")).filter((n) => !vistos.has(n.content.id) && vistos.add(n.content.id)).map((n) => nomeObra(n.content));
+    if (opcoes.length < 2) opcoes = (await albunsBemAvaliados(null)).map((a) => nomeObra(a));
+    return embaralhar(opcoes).slice(0, 2);
+  }
+  const feeds = await feedsDaGalera(env, await lerLetterboxd(env));
+  const vistos = new Set();
+  let opcoes = feeds.flatMap((f) => f.itens.filter((e) => e.nota >= 9)).filter((e) => !vistos.has(chaveFilme(e)) && vistos.add(chaveFilme(e))).map(nomeFilme);
+  if (opcoes.length < 2) {
+    try {
+      opcoes = ((await tmdb(env, "/discover/movie", { sort_by: "vote_average.desc", "vote_count.gte": 3000, page: 1 + Math.floor(Math.random() * 5) }))?.results || [])
+        .map((f) => `${f.title}${f.release_date ? ` (${f.release_date.slice(0, 4)})` : ""}`);
+    } catch {}
+  }
+  return embaralhar(opcoes).slice(0, 2);
+}
+
+async function postarDuelo(env, tipo, canal) {
+  const [a, b] = await montarDuelo(env, tipo);
+  if (!a || !b) return false;
+  await postarNoCanal(env, canal, {
+    content: `⚔️ **Duelo ${tipo === "album" ? "de álbuns" : "de filmes"}!** Qual é melhor? A votação fica aberta por 24h.`,
+    poll: {
+      question: { text: tipo === "album" ? "Qual álbum é melhor?" : "Qual filme é melhor?" },
+      answers: [a, b].map((t, i) => ({ poll_media: { text: t.slice(0, 55), emoji: { name: i ? "🅱️" : "🅰️" } } })),
+      duration: 24,
+      allow_multiselect: false,
+    },
+  });
+  return true;
+}
+
+async function cmdDuelo(env, inter) {
+  const tipo = opcao(inter, "tipo") === "filme" ? "filme" : "album";
+  const chave = `duelo_${tipo}`;
+  const ultimo = Number(await env.KV.get(chave)) || 0;
+  if (!ehAdmin(inter) && Date.now() - ultimo < 6 * 3600e3)
+    return responder(env, inter, "Já teve um duelo desse tipo há pouco. Espere umas horas (admins podem criar quando quiserem). ⏳");
+  try {
+    if (!(await postarDuelo(env, tipo, inter.channel_id))) return responder(env, inter, "Não achei opções pro duelo agora. 😕");
+  } catch {
+    return responder(env, inter, "Não consegui criar a enquete aqui. O bot precisa das permissões **Enviar mensagens** e **Criar enquetes** neste canal.");
+  }
+  await env.KV.put(chave, String(Date.now()));
+  return responder(env, inter, "⚔️ Duelo criado! Votem aí. 👇");
+}
+
+// Toda quarta às 15h (Brasília), se o clube daquele tipo estiver ligado.
+async function dueloSemanal(env) {
+  const agora = new Date();
+  if (agora.getUTCDay() !== 3 || agora.getUTCHours() !== 18) return;
+  const hoje = agora.toISOString().slice(0, 10);
+  if ((await env.KV.get("duelo_semanal")) === hoje) return;
+  await env.KV.put("duelo_semanal", hoje);
+  const clube = await lerClube(env);
+  const d = await destinos(env);
+  for (const tipo of ["album", "filme"]) {
+    if (!clube[tipo]?.ativo) continue;
+    const canal = tipo === "album" ? d.musicas : d.filmes;
+    if (canal) await postarDuelo(env, tipo, canal).catch((e) => console.log("duelo: " + e));
+  }
+}
+
+async function cmdJogo(env, inter, acao) {
+  if (acao === "quemfoi") return cmdQuemFoi(env, inter);
+  if (acao === "maiormenor") return cmdMaiorMenor(env, inter);
+  if (acao === "recordes") return cmdRecordes(env, inter);
+  if (acao === "duelo") return cmdDuelo(env, inter);
+  return responder(env, inter, "Jogo desconhecido.");
+}
+
+// ------------------------------------------------------------------ Retrospectiva e aniversário de álbum
+// O Musicboard não filtra por data, então uma "varredura" em segundo plano lê uma página de notas
+// por execução (a cada 5 min), monta a retrospectiva de cada pessoa e guarda os álbuns que a galera amou.
+
+const COR_RETRO = 0xe67e22;
+const anoRetro = () => {
+  const d = new Date(Date.now() - 3 * 3600e3);
+  return d.getUTCMonth() === 0 && d.getUTCDate() <= 15 ? d.getUTCFullYear() - 1 : d.getUTCFullYear();
+};
+const hojeBR = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+const MAX_ACERVO = 800;
+const statsVazio = (ano) => ({ ano, total: 0, porNota: Array(10).fill(0), porMes: Array(12).fill(0), reviews: 0, top: [], artistas: {}, parcial: false });
+
+async function varredura(env) {
+  let v = await env.KV.get("varredura", "json");
+  const hoje = hojeBR();
+  const hora = new Date().getUTCHours();
+  const seguidos = await lerSeguidos(env);
+  if (!v || (!v.atual && !v.fila.length && v.rodada !== hoje && (hora >= 6 && hora < 10))) {
+    // Começa uma rodada nova (a primeira na hora; depois, uma por dia de madrugada).
+    v = { rodada: hoje, fila: ativos(seguidos).map(([nome]) => nome), atual: null };
+  }
+  if (!v.atual && !v.fila.length) return; // rodada do dia já terminou
+
+  if (!v.atual) v.atual = { nome: v.fila.shift(), offset: 0, stats: statsVazio(anoRetro()) };
+  const cfg = seguidos[v.atual.nome];
+  if (!cfg?.uid) { v.atual = null; await env.KV.put("varredura", JSON.stringify(v)); return; }
+
+  const pagina = await mb("/ratings/", { creator: cfg.uid, limit: 100, offset: v.atual.offset });
+  const notas = pagina?.results || [];
+  const s = v.atual.stats;
+  const inicio = `${s.ano}-01-01`;
+  const fim = `${s.ano + 1}-01-01`;
+  const acervo = (await env.KV.get("acervo", "json")) || {};
+  let acervoMudou = false;
+
+  for (const n of notas) {
+    const c = n.content || {};
+    if (n.created_at >= inicio && n.created_at < fim) {
+      s.total++;
+      if (n.rating) s.porNota[n.rating - 1]++;
+      s.porMes[Number(n.created_at.slice(5, 7)) - 1]++;
+      if (n.review_uid) s.reviews++;
+      if (c.artist?.name) s.artistas[c.artist.name] = (s.artistas[c.artist.name] || 0) + 1;
+      if (n.rating === 10 && c.type === "album" && s.top.length < 10 && !s.top.some((x) => x.id === c.id))
+        s.top.push({ id: c.id, t: c.title, a: c.artist?.name || "", c: c.cover_medium || c.cover || null, l: linkObra(c) });
+    }
+    if (n.rating >= 9 && c.type === "album" && c.id) {
+      const a = (acervo[c.id] ??= { t: c.title, a: c.artist?.name || "", c: c.cover_medium || c.cover || null, l: linkObra(c), n: {} });
+      a.n[v.atual.nome] = n.rating;
+      acervoMudou = true;
+    }
+  }
+  // Guarda só os 30 artistas mais avaliados pra não crescer demais.
+  s.artistas = Object.fromEntries(Object.entries(s.artistas).sort((a, b) => b[1] - a[1]).slice(0, 30));
+
+  const maisAntiga = notas.at(-1)?.created_at || "";
+  v.atual.offset += 100;
+  const acabou = !notas.length || !pagina.next || (maisAntiga < inicio && v.atual.offset >= 300) || v.atual.offset >= 1000;
+  if (acabou) {
+    s.parcial = v.atual.offset >= 1000 && maisAntiga >= inicio;
+    s.atualizado = new Date().toISOString();
+    await env.KV.put(`retro:${v.atual.nome}`, JSON.stringify(s));
+    v.atual = null;
+  }
+
+  // Aproveita pra descobrir a data de lançamento de até 3 álbuns do acervo (pro aniversário).
+  const semData = Object.entries(acervo).filter(([, a]) => !a.d).slice(0, 3);
+  for (const [id] of semData) {
+    const al = (await mb("/albums/", { id }).catch(() => null))?.results?.[0];
+    acervo[id].d = al?.release_date || "?";
+    acervoMudou = true;
+  }
+  if (acervoMudou) {
+    const ids = Object.keys(acervo);
+    if (ids.length > MAX_ACERVO) {
+      ids.sort((x, y) => Object.keys(acervo[x].n).length - Object.keys(acervo[y].n).length);
+      for (const id of ids.slice(0, ids.length - MAX_ACERVO)) delete acervo[id];
+    }
+    await env.KV.put("acervo", JSON.stringify(acervo));
+  }
+  await env.KV.put("varredura", JSON.stringify(v));
+}
+
+const barrinhas = (xs) => { const max = Math.max(...xs, 1); return xs.map((x) => "▁▂▃▄▅▆▇█"[Math.min(7, Math.round((x / max) * 7))]).join(""); };
+const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+
+async function cmdRetrospectiva(env, inter) {
+  const eu = inter.member?.user?.id || inter.user?.id;
+  const seguidos = await lerSeguidos(env);
+  const ano = anoRetro();
+
+  if (opcao(inter, "galera") === true) return responder(env, inter, { embeds: [await embedRetroGalera(env, seguidos, ano)] });
+
+  const id = opcao(inter, "membro") || eu;
+  const mbEntrada = Object.entries(seguidos).find(([, c]) => c.discord === id && c.uid);
+  const lbEntrada = Object.entries(await lerLetterboxd(env)).find(([, c]) => c.discord === id);
+  if (!mbEntrada && !lbEntrada) return responder(env, inter, `${id === eu ? "Você ainda não ligou" : `<@${id}> ainda não ligou`} nenhuma conta. Use \`/musica seguir\` e/ou \`/filme seguir\`.`);
+
+  const fields = [];
+  let destaque = null;
+  if (mbEntrada) {
+    const s = await env.KV.get(`retro:${mbEntrada[0]}`, "json");
+    if (!s || s.ano !== ano) {
+      const v = await env.KV.get("varredura", "json");
+      fields.push({ name: "🎵 Música", value: `⏳ Ainda estou montando (leio o histórico aos poucos).${v ? ` Faltam ${v.fila.length + (v.atual ? 1 : 0)} pessoa(s) na fila.` : ""} Tente de novo mais tarde!` });
+    } else {
+      const comNota = s.porNota.reduce((a, b) => a + b, 0);
+      const m = comNota ? s.porNota.reduce((acc, c, i) => acc + c * (i + 1), 0) / comNota : 0;
+      const mesTop = s.porMes.indexOf(Math.max(...s.porMes));
+      const artistas = Object.entries(s.artistas).slice(0, 3);
+      destaque = s.top[0]?.c || null;
+      fields.push({
+        name: "🎵 Música",
+        value: [
+          `**${s.total}${s.parcial ? "+" : ""}** notas em ${ano} · **${s.reviews}** reviews`,
+          comNota ? `Média ${estrelasCurtas(Math.round(m))} (${(m / 2).toFixed(2)})` : null,
+          s.total ? `📈 \`${barrinhas(s.porMes)}\` · mês mais ativo: **${MESES_CURTOS[mesTop]}** (${s.porMes[mesTop]})` : null,
+          artistas.length ? `🎤 Mais ouvidos: ${artistas.map(([a, n]) => `**${a}** (${n})`).join(", ")}` : null,
+          s.top.length ? `💯 Notas 5★: ${s.top.slice(0, 5).map((x) => `[${x.t}](${x.l})`).join(", ")}${s.top.length > 5 ? "…" : ""}` : null,
+        ].filter(Boolean).join("\n").slice(0, 1024),
+      });
+    }
+  }
+  if (lbEntrada) {
+    const f = await feedLetterboxd(lbEntrada[0]).catch(() => null);
+    const doAno = (f?.itens || []).filter((e) => e.publicado.startsWith(String(ano)));
+    if (doAno.length) {
+      const c = statsCinema(doAno);
+      fields.push({
+        name: "🎬 Cinema",
+        value: [
+          `**${c.total}** filmes no diário recente · ❤️ ${c.curtidos}`,
+          c.temNota ? `Média ${estrelasCurtas(Math.round(c.media))} (${(c.media / 2).toFixed(2)})` : null,
+          c.melhor ? `🏆 Melhor: [${nomeFilme(c.melhor)}](${paginaFilme(c.melhor)}) ${estrelasCurtas(c.melhor.nota)}` : null,
+          c.decada ? `📅 Década favorita: anos ${c.decada.slice(2)}` : null,
+        ].filter(Boolean).join("\n"),
+      });
+      destaque ||= c.melhor?.poster || null;
+    } else fields.push({ name: "🎬 Cinema", value: `Nenhum filme de ${ano} no diário recente.` });
+  }
+
+  const embed = {
+    color: COR_RETRO,
+    title: `🎁 Retrospectiva ${ano}`,
+    description: `<@${id}>`,
+    fields,
+    footer: { text: "Cinema: só o diário recente do Letterboxd entra" },
+  };
+  if (destaque) embed.thumbnail = { url: destaque };
+  return responder(env, inter, { embeds: [embed] });
+}
+
+async function embedRetroGalera(env, seguidos, ano) {
+  const pessoas = ativos(seguidos);
+  const lidos = (await Promise.all(pessoas.map(async ([nome, c]) => ({ nome, c, s: await env.KV.get(`retro:${nome}`, "json") })))).filter((x) => x.s?.ano === ano);
+  if (!lidos.length) return { color: COR_RETRO, title: `🎁 Retrospectiva ${ano} da galera`, description: "⏳ Ainda estou montando as retrospectivas. Volte mais tarde!" };
+  const total = lidos.reduce((a, x) => a + x.s.total, 0);
+  const porMes = Array(12).fill(0);
+  const artistas = {};
+  const amados = {};
+  for (const x of lidos) {
+    x.s.porMes.forEach((n, i) => (porMes[i] += n));
+    for (const [a, n] of Object.entries(x.s.artistas)) artistas[a] = (artistas[a] || 0) + n;
+    for (const t of x.s.top) {
+      const am = (amados[t.id] ??= { ...t, quem: [] });
+      if (!am.quem.includes(x)) am.quem.push(x);
+    }
+  }
+  const medias = lidos.map((x) => {
+    const c = x.s.porNota.reduce((a, b) => a + b, 0);
+    return { x, m: c ? x.s.porNota.reduce((acc, n, i) => acc + n * (i + 1), 0) / c : 0, c };
+  }).filter((y) => y.c >= 10).sort((a, b) => b.m - a.m);
+  const ranking = [...lidos].sort((a, b) => b.s.total - a.s.total);
+  const topArtistas = Object.entries(artistas).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const topAlbum = Object.values(amados).sort((a, b) => b.quem.length - a.quem.length)[0];
+  const mesTop = porMes.indexOf(Math.max(...porMes));
+  const fields = [
+    { name: "🏅 Quem mais avaliou", value: ranking.slice(0, 5).map((x, i) => `${["🥇", "🥈", "🥉"][i] || `**${i + 1}.**`} ${quemE(x.nome, x.c)} — ${x.s.total}`).join("\n") },
+  ];
+  if (medias.length >= 2) {
+    fields.push({ name: "😇 Mais generoso", value: `${quemE(medias[0].x.nome, medias[0].x.c)} (${(medias[0].m / 2).toFixed(2)}★)`, inline: true });
+    fields.push({ name: "🧐 Mais exigente", value: `${quemE(medias.at(-1).x.nome, medias.at(-1).x.c)} (${(medias.at(-1).m / 2).toFixed(2)}★)`, inline: true });
+  }
+  if (topArtistas.length) fields.push({ name: "🎤 Artistas da galera", value: topArtistas.map(([a, n], i) => `${i + 1}. **${a}** (${n})`).join("\n") });
+  if (topAlbum) fields.push({ name: "💯 Álbum mais amado", value: `[${topAlbum.t}${topAlbum.a ? ` — ${topAlbum.a}` : ""}](${topAlbum.l}) · 5★ de ${topAlbum.quem.map((x) => quemE(x.nome, x.c)).join(", ")}` });
+  const embed = {
+    color: COR_RETRO,
+    title: `🎁 Retrospectiva ${ano} da galera`,
+    description: `**${total}** notas no Musicboard em ${ano}\n📈 \`${barrinhas(porMes)}\` · mês mais animado: **${MESES_CURTOS[mesTop]}**`,
+    fields,
+    footer: { text: `${lidos.length} de ${pessoas.length} pessoas com retrospectiva pronta` },
+  };
+  if (topAlbum?.c) embed.thumbnail = { url: topAlbum.c };
+  return embed;
+}
+
+// 31/12 às 20h (Brasília): posta a retrospectiva da galera.
+async function retroFimDeAno(env) {
+  const d = new Date(Date.now() - 3 * 3600e3);
+  if (d.getUTCMonth() !== 11 || d.getUTCDate() !== 31 || d.getUTCHours() !== 20) return;
+  const marca = `retro_galera_${d.getUTCFullYear()}`;
+  if (await env.KV.get(marca)) return;
+  await env.KV.put(marca, "1");
+  const embed = await embedRetroGalera(env, await lerSeguidos(env), d.getUTCFullYear());
+  await postar(env, (await destinos(env)).resumo, { content: "🎆 Fechando o ano! Retrospectiva da galera:", embeds: [embed], allowed_mentions: { parse: [] } });
+}
+
+// Todo dia às 13h (Brasília): aniversário de um álbum que a galera amou.
+async function aniversarioDoDia(env) {
+  const d = new Date(Date.now() - 3 * 3600e3);
+  if (d.getUTCHours() !== 13) return;
+  const hoje = d.toISOString().slice(0, 10);
+  if ((await env.KV.get("aniversario")) === hoje) return;
+  await env.KV.put("aniversario", hoje);
+  const acervo = (await env.KV.get("acervo", "json")) || {};
+  const mmdd = hoje.slice(5);
+  const ano = Number(hoje.slice(0, 4));
+  const opcoes = Object.values(acervo)
+    .filter((a) => a.d && a.d !== "?" && a.d.slice(5) === mmdd && Number(a.d.slice(0, 4)) < ano)
+    .map((a) => { const anos = ano - Number(a.d.slice(0, 4)); return { a, anos, peso: (anos % 10 === 0 ? 30 : anos % 5 === 0 ? 20 : 0) + Object.keys(a.n).length }; })
+    .sort((x, y) => y.peso - x.peso);
+  if (!opcoes.length) return;
+  const { a, anos } = opcoes[0];
+  const seguidos = await lerSeguidos(env);
+  const notas = Object.entries(a.n);
+  const m = media(notas.map(([, n]) => n));
+  const embed = {
+    color: COR_RETRO,
+    title: `🎂 ${anos === 1 ? "Há 1 ano" : `Há ${anos} anos`} saía ${a.t}`,
+    url: a.l,
+    description: `**[${a.t}${a.a ? ` — ${a.a}` : ""}](${a.l})** faz aniversário hoje!\n\n` +
+      `💛 Quem amou:\n` + notas.map(([nome, n]) => `${estrelasCurtas(n)} ${quemE(nome, seguidos[nome])}`).join("\n") +
+      "\n\nBora ouvir de novo? 🎧",
+  };
+  if (a.c) embed.thumbnail = { url: a.c };
+  await postar(env, (await destinos(env)).musicas, { embeds: [embed], allowed_mentions: { parse: [] } });
+}
+
 async function executar(env, inter) {
   const cmd = inter.data.name;
   if (cmd.startsWith("amigosecreto.")) return cmdAmigo(env, inter, cmd.split(".")[1]);
   if (cmd.startsWith("clube.")) return cmdClube(env, inter, cmd.split(".")[1]);
   if (cmd === "perfilgeral") return cmdPerfilGeral(env, inter);
+  if (cmd.startsWith("jogo.")) return cmdJogo(env, inter, cmd.split(".")[1]);
+  if (cmd.startsWith("pontos.")) return cmdPontos(env, inter, cmd.split(".")[1]);
+  if (cmd === "retrospectiva") return cmdRetrospectiva(env, inter);
   const quem = inter.member?.user?.id || inter.user?.id;
   const seguidos = await lerSeguidos(env);
 
@@ -2275,6 +2947,12 @@ export default {
 
     const inter = normalizar(JSON.parse(corpo));
     if (inter.type === 1) return json({ type: 1 }); // PING do Discord
+    if (inter.type === 3) {
+      const [tipoJogo, gid, valor] = String(inter.data?.custom_id || "").split("|");
+      if (tipoJogo === "qf") return cliqueQuemFoi(env, inter, gid, valor, ctx);
+      if (tipoJogo === "mm") return cliqueMaiorMenor(env, inter, gid, valor, ctx);
+      return json({ type: 6 });
+    }
     if (inter.type === 2) {
       if (inter.data.name === "ajuda") {
         return json({ type: 4, data: { embeds: [AJUDA], flags: 64 } }); // 64 = só quem pediu vê
@@ -2293,6 +2971,8 @@ export default {
 
   async scheduled(event, envOriginal, ctx) {
     const env = await comConfig(envOriginal);
+    // Primeiro a virada do mês, pra nenhum ponto cair no mês errado.
+    await viradaDoMes(env).catch((e) => console.log("pontos: " + e));
     if ((await env.KV.get("comandos")) !== VERSAO_COMANDOS) {
       ctx.waitUntil(registrarComandos(env).catch((e) => console.log(e.message)));
     }
@@ -2301,5 +2981,9 @@ export default {
     ctx.waitUntil(lerSeguidos(env).then((sg) => resumoSemanal(env, sg)).catch((e) => console.log("resumo: " + e)));
     ctx.waitUntil(checarAmigos(env).catch((e) => console.log("amigo secreto: " + e)));
     ctx.waitUntil(checarClube(env).catch((e) => console.log("clube: " + e)));
+    ctx.waitUntil(dueloSemanal(env).catch((e) => console.log("duelo: " + e)));
+    ctx.waitUntil(varredura(env).catch((e) => console.log("varredura: " + e)));
+    ctx.waitUntil(retroFimDeAno(env).catch((e) => console.log("retro: " + e)));
+    ctx.waitUntil(aniversarioDoDia(env).catch((e) => console.log("aniversário: " + e)));
   },
 };
